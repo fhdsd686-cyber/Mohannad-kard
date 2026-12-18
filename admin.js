@@ -1,4 +1,4 @@
-// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع وجلب الخدمات + إدارة الأقسام والمنتجات والإيداعات) ---
+// --- admin.js (لوحة الإدارة الكاملة + عرض كلمة السر وتاريخ الإنشاء وتعديل الرصيد + ربط API) ---
 
 let supplierCatalogCache = [];
 
@@ -448,7 +448,7 @@ function importSupplierServiceToStore(index) {
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
 
-// --- المستخدمون ---
+// --- المستخدمون (مع عرض كلمة السر + تاريخ الإنشاء + تعديل الرصيد) ---
 function renderAdminUsersList() {
   const wrap = document.getElementById("admin-users-list");
   if (!wrap) return;
@@ -459,19 +459,88 @@ function renderAdminUsersList() {
     return;
   }
 
-  wrap.innerHTML = list.map(u => `
-    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div>
-        <strong>${u.fullname || u.name}</strong> <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
-        <div style="font-size:0.76rem;color:#94a3b8;" dir="ltr">${u.email || ""}</div>
-        <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD || 0).toFixed(3)}</div>
+  wrap.innerHTML = list.map((u, idx) => {
+    const userKey = (u.email || u.name || "").replace(/'/g, "\\'");
+    const safePass = String(u.password || "غير متوفرة")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+    const createdDate = u.createdAt || "غير مسجل";
+
+    return `
+      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div>
+            <strong>${u.fullname || u.name}</strong>
+            <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
+            <div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;" dir="ltr">
+              <i class="fa-regular fa-envelope"></i> ${u.email || ""}
+            </div>
+            <div style="font-size:0.78rem;color:#e2e8f0;margin-top:4px;">
+              <i class="fa-solid fa-key" style="color:#f59e0b;"></i> كلمة السر:
+              <span id="user-pass-val-${idx}" data-pass="${safePass}" style="font-weight:700;color:#fbbf24;margin:0 4px;">••••••</span>
+              <button type="button" onclick="toggleAdminUserPass(${idx})" style="background:#1e293b;color:#38bdf8;border:1px solid rgba(56,189,248,0.3);padding:2px 8px;border-radius:6px;font-size:0.72rem;cursor:pointer;">عرض</button>
+            </div>
+            <div style="font-size:0.76rem;color:#94a3b8;margin-top:4px;">
+              <i class="fa-regular fa-calendar"></i> تاريخ الإنشاء: <span style="color:#cbd5e1;">${createdDate}</span>
+            </div>
+            <div style="font-size:0.82rem;color:#38bdf8;margin-top:4px;font-weight:700;">
+              الرصيد: $${Number(u.balanceUSD || 0).toFixed(3)}
+            </div>
+          </div>
+
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" onclick="adminAdjustUserBalance('${userKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:6px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">+1$</button>
+            <button type="button" onclick="adminSetCustomBalance('${userKey}', ${Number(u.balanceUSD || 0)})" style="background:#0284c7;color:#fff;border:none;padding:6px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
+            <button type="button" onclick="adminToggleBanUser('${userKey}', ${!u.banned})" style="background:${u.banned ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:6px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">${u.banned ? "فك الحظر" : "حظر"}</button>
+          </div>
+        </div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" onclick="adminAdjustUserBalance('${(u.email || u.name || "").replace(/'/g, "\\'")}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
-        <button type="button" onclick="adminToggleBanUser('${(u.email || u.name || "").replace(/'/g, "\\'")}', ${!u.banned})" style="background:${u.banned ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${u.banned ? "فك الحظر" : "حظر"}</button>
-      </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+}
+
+function toggleAdminUserPass(idx) {
+  const el = document.getElementById("user-pass-val-" + idx);
+  if (!el) return;
+  const realPass = el.getAttribute("data-pass") || "";
+  el.innerText = (el.innerText === "••••••") ? realPass : "••••••";
+}
+
+function adminSetCustomBalance(keyVal, currentBalance) {
+  const input = prompt(`أدخل الرصيد الجديد بالدولار ($) لهذا الحساب (الرصيد الحالي: $${Number(currentBalance || 0).toFixed(3)}):`, Number(currentBalance || 0));
+  if (input === null) return;
+  const newBal = parseFloat(input);
+  if (isNaN(newBal)) {
+    alert("⚠️ يرجى إدخال رقم صحيح.");
+    return;
+  }
+
+  const kLower = String(keyVal || "").toLowerCase().trim();
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((u.email && u.email.toLowerCase() === kLower) || (u.name && u.name.toLowerCase() === kLower))) {
+      u.balanceUSD = Number(newBal.toFixed(3));
+      u.balance = u.balanceUSD;
+    }
+  });
+  setDB("cloud_users_registry", regObj);
+
+  const activeUsers = getDB("users", []);
+  if (Array.isArray(activeUsers) && activeUsers[0]) {
+    const au = activeUsers[0];
+    if ((au.email && au.email.toLowerCase() === kLower) || (au.name && au.name.toLowerCase() === kLower)) {
+      au.balanceUSD = Number(newBal.toFixed(3));
+      au.balance = au.balanceUSD;
+      setDB("users", activeUsers);
+      if (typeof updateUserUI === "function") updateUserUI();
+    }
+  }
+
+  renderAdminUsersList();
+  alert(`✅ تم تحديث الرصيد إلى $${Number(newBal).toFixed(3)}.`);
 }
 
 function submitUserUpgrade() {
