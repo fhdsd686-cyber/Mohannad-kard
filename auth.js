@@ -1,4 +1,4 @@
-// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني من داخل الحساب) ---
+// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني + تسجيل تاريخ الإنشاء) ---
 
 const ADMIN_ACCOUNT_SEED = {
   id: "admin_mohannad_kard",
@@ -13,6 +13,7 @@ const ADMIN_ACCOUNT_SEED = {
   balance: 0,
   phone: "0957455972",
   whatsapp: "0957455972",
+  createdAt: new Date().toLocaleString("ar-SY"),
   avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
 };
 
@@ -167,6 +168,7 @@ function handleAuthSubmit(e) {
       balance: 0,
       phone: "",
       whatsapp: "",
+      createdAt: new Date().toLocaleString("ar-SY"),
       avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
     };
 
