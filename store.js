@@ -143,6 +143,71 @@ function getActiveSupplierConfig(product = null) {
   return detectSupplierAdapter();
 }
 
+// ==========================================
+// محرك التنفيذ الفعلي الموحد مع المورد (للرصيد وجميع الخدمات)
+// ==========================================
+async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
+  const supCfg = getActiveSupplierConfig(product);
+  const supId = String(
+    (product && (product.supplierId || product.serviceId || product.externalId)) ||
+    getDB("syriatel_supplier_service_id", "") ||
+    ""
+  ).trim();
+
+  if (!supId || !supCfg || !supCfg.token) {
+    return {
+      ok: false,
+      reason: "missing_config",
+      message: "⚠️ لم يتم ضبط معرّف خدمة المورد (supplierId) أو مفتاح الربط (supplier_api_key) لهذه الخدمة."
+    };
+  }
+
+  const uuid = generateUUIDv4();
+
+  try {
+    let targetUrl = "";
+    if (supCfg.type === "smm_panel") {
+      targetUrl = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(orderQty)}&link=${encodeURIComponent(rawTarget)}`;
+    } else {
+      targetUrl = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(orderQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
+    }
+
+    const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(targetUrl)}&token=${encodeURIComponent(supCfg.token)}`);
+    const raw = await res.text();
+    let result = {};
+    try { result = JSON.parse(raw); } catch (err) {}
+
+    const returnedId =
+      result?.data?.order_id ||
+      result?.data?.id ||
+      result?.order_id ||
+      result?.order ||
+      result?.id;
+
+    const isExplicitError = Boolean(result?.error || result?.status === "error" || result?.success === false);
+
+    if (res.ok && !isExplicitError && returnedId) {
+      return {
+        ok: true,
+        supplierOrderId: String(returnedId),
+        status: "تم الإرسال للمورد ✓"
+      };
+    }
+
+    return {
+      ok: false,
+      reason: "supplier_rejected",
+      message: `⚠️ تعذر تأكيد الطلب من المورد${result?.error ? `: ${result.error}` : ""}. لم يتم خصم الرصيد.`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: "network_error",
+      message: "⚠️ فشل الاتصال بخادم المورد عبر الـ Worker. لم يتم خصم الرصيد."
+    };
+  }
+}
+
 function cleanupExpiredOrders24h() {
   const orders = getDB("orders", []);
   if (!Array.isArray(orders) || orders.length === 0) return [];
@@ -545,30 +610,11 @@ async function handleServiceOrder(e, catId, catName) {
   const btn = document.getElementById("btn-submit-service-order");
   if (btn) { btn.disabled = true; btn.innerText = "جاري الإرسال..."; }
 
-  const supCfg = getActiveSupplierConfig(product);
-  const supId = (product.supplierId || "").trim();
-  const uuid = generateUUIDv4();
-  let supOrderId = uuid;
-  let orderStatus = "تم الإرسال ✓";
-
-  if (supId && supCfg.token) {
-    try {
-      let res;
-      if (supCfg.type === "smm_panel") {
-        const u = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(orderQty)}&link=${encodeURIComponent(rawTarget)}`;
-        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
-      } else {
-        const u = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(orderQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
-        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
-      }
-      const raw = await res.text();
-      let result = {};
-      try { result = JSON.parse(raw); } catch (err) {}
-      if (result.order_id || result.id || result.order || result.data?.order_id) {
-        supOrderId = result.data?.order_id || result.order_id || result.order || result.id || uuid;
-        orderStatus = "تم الإرسال للمورد ✓";
-      }
-    } catch (err) {}
+  const supResult = await sendOrderToSupplier(product, rawTarget, orderQty);
+  if (!supResult.ok) {
+    if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
+    alert(supResult.message);
+    return;
   }
 
   users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
@@ -581,20 +627,20 @@ async function handleServiceOrder(e, catId, catName) {
     timestamp: nowTs,
     userName: users[0].name,
     userEmail: users[0].email || "",
-    supplierOrderId: supOrderId,
+    supplierOrderId: supResult.supplierOrderId,
     categoryName: catName,
     packageName: product.name,
     qty: orderQty,
     target: rawTarget,
     price: totalPrice,
     date: new Date(nowTs).toLocaleString("ar-SY"),
-    status: orderStatus
+    status: supResult.status
   });
   setDB("orders", orders);
 
   if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
   updateUserUI();
-  alert("✅ تم إرسال الطلب بنجاح!");
+  alert(`✅ تم إرسال الطلب بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
   backToCategories();
 }
 
@@ -706,15 +752,22 @@ function ensureBalancePackagesReady() {
 
   const prods = getBalDB("products", []);
   const prodsArr = Array.isArray(prods) ? prods : [];
+  const existingMap = new Map(
+    prodsArr
+      .filter(p => p && p.categoryId === balCat.id && p.isBalancePackage)
+      .map(p => [String(p.packageValue), p])
+  );
   const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isBalancePackage));
 
   const generated = SYRIATEL_BALANCE_PACKAGES.map((val, idx) => {
+    const prevPkg = existingMap.get(String(val));
     const realPriceUSD = Number((val * SYRIATEL_UNIT_PRICE_USD).toFixed(5));
     return {
       id: `syr_pkg_${idx + 1}_${val}`,
       categoryId: balCat.id,
       name: `باقة ${val}`,
       packageValue: val,
+      supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
       supplierPriceUSD: realPriceUSD,
       priceUSD: realPriceUSD,
       isBalancePackage: true
@@ -765,7 +818,7 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
         <button type="button" onclick="onShamsBalanceCancel()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.6);border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
           إلغاء
         </button>
-        <button type="button" onclick="onShamsBalanceBuy('${catId}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+        <button type="button" id="msh-bal-buy-btn" onclick="onShamsBalanceBuy('${catId}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
           شراء
         </button>
       </div>
@@ -824,37 +877,14 @@ async function onShamsBalanceBuy(catId) {
     return;
   }
 
-  const supCfg = typeof getActiveSupplierConfig === "function" ? getActiveSupplierConfig(pkg) : null;
-  const supId = String(pkg.supplierId || pkg.serviceId || "").trim();
-  const uuid = typeof generateUUIDv4 === "function" ? generateUUIDv4() : ("uuid_" + Date.now());
-  let supOrderId = "";
-  let orderStatus = "قيد التنفيذ";
+  const buyBtn = document.getElementById("msh-bal-buy-btn");
+  if (buyBtn) { buyBtn.disabled = true; buyBtn.innerText = "جاري الإرسال..."; }
 
-  if (supId && supCfg && supCfg.token && typeof SUPPLIER_WORKER_URL === "string") {
-    try {
-      const targetUrl = supCfg.type === "smm_panel"
-        ? `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=1&link=${encodeURIComponent(phone)}`
-        : `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=1&playerId=${encodeURIComponent(phone)}&order_uuid=${encodeURIComponent(uuid)}`;
+  const supResult = await sendOrderToSupplier(pkg, phone, 1);
+  if (buyBtn) { buyBtn.disabled = false; buyBtn.innerText = "شراء"; }
 
-      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(targetUrl)}&token=${encodeURIComponent(supCfg.token)}`);
-      const raw = await res.text();
-      let parsed = {};
-      try { parsed = JSON.parse(raw); } catch (e) {}
-
-      const returnedId = parsed?.data?.order_id || parsed?.order_id || parsed?.order || parsed?.id;
-      if (returnedId) {
-        supOrderId = String(returnedId);
-        orderStatus = "تم الإرسال للمورد ✓";
-      } else {
-        alert("⚠️ تعذر تأكيد الطلب من المورد، لم يتم خصم الرصيد.");
-        return;
-      }
-    } catch (err) {
-      alert("⚠️ فشل الاتصال بخادم المورد، لم يتم خصم الرصيد.");
-      return;
-    }
-  } else {
-    alert("⚠️ لم يتم ربط معرّف خدمة المورد (supplierId) أو التوكن لهذه الباقة بعد.");
+  if (!supResult.ok) {
+    alert(supResult.message);
     return;
   }
 
@@ -880,20 +910,20 @@ async function onShamsBalanceBuy(catId) {
     timestamp: nowTs,
     userName: activeUser.name,
     userEmail: activeUser.email || "",
-    supplierOrderId: supOrderId,
+    supplierOrderId: supResult.supplierOrderId,
     categoryName: "رصيد Syriatel",
     packageName: `${pkg.name} - ${phone}`,
     qty: 1,
     target: phone,
     price: finalPrice,
-    status: orderStatus,
+    status: supResult.status,
     date: new Date(nowTs).toLocaleString("ar-SY")
   });
   setBalDB("orders", orders);
 
   if (typeof updateUserUI === "function") updateUserUI();
   if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supOrderId})`);
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
 }
 
 function injectBalanceCardIfOpen() {
