@@ -800,7 +800,7 @@ function onShamsBalanceCancel() {
   }
 }
 
-function onShamsBalanceBuy(catId) {
+async function onShamsBalanceBuy(catId) {
   const phone = (document.getElementById("msh-bal-phone")?.value || "").trim();
   const prodId = document.getElementById("msh-bal-select")?.value;
   const pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
@@ -821,6 +821,40 @@ function onShamsBalanceBuy(catId) {
   const curBal = Number(activeUser.balanceUSD || 0);
   if (curBal < finalPrice) {
     alert(`⚠️ رصيدك غير كافٍ. المطلوب: $${finalPrice.toFixed(3)} ورصيدك الحالي: $${curBal.toFixed(3)}.`);
+    return;
+  }
+
+  const supCfg = typeof getActiveSupplierConfig === "function" ? getActiveSupplierConfig(pkg) : null;
+  const supId = String(pkg.supplierId || pkg.serviceId || "").trim();
+  const uuid = typeof generateUUIDv4 === "function" ? generateUUIDv4() : ("uuid_" + Date.now());
+  let supOrderId = "";
+  let orderStatus = "قيد التنفيذ";
+
+  if (supId && supCfg && supCfg.token && typeof SUPPLIER_WORKER_URL === "string") {
+    try {
+      const targetUrl = supCfg.type === "smm_panel"
+        ? `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=1&link=${encodeURIComponent(phone)}`
+        : `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=1&playerId=${encodeURIComponent(phone)}&order_uuid=${encodeURIComponent(uuid)}`;
+
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(targetUrl)}&token=${encodeURIComponent(supCfg.token)}`);
+      const raw = await res.text();
+      let parsed = {};
+      try { parsed = JSON.parse(raw); } catch (e) {}
+
+      const returnedId = parsed?.data?.order_id || parsed?.order_id || parsed?.order || parsed?.id;
+      if (returnedId) {
+        supOrderId = String(returnedId);
+        orderStatus = "تم الإرسال للمورد ✓";
+      } else {
+        alert("⚠️ تعذر تأكيد الطلب من المورد، لم يتم خصم الرصيد.");
+        return;
+      }
+    } catch (err) {
+      alert("⚠️ فشل الاتصال بخادم المورد، لم يتم خصم الرصيد.");
+      return;
+    }
+  } else {
+    alert("⚠️ لم يتم ربط معرّف خدمة المورد (supplierId) أو التوكن لهذه الباقة بعد.");
     return;
   }
 
@@ -846,19 +880,20 @@ function onShamsBalanceBuy(catId) {
     timestamp: nowTs,
     userName: activeUser.name,
     userEmail: activeUser.email || "",
+    supplierOrderId: supOrderId,
     categoryName: "رصيد Syriatel",
     packageName: `${pkg.name} - ${phone}`,
     qty: 1,
     target: phone,
     price: finalPrice,
-    status: "قيد التنفيذ",
+    status: orderStatus,
     date: new Date(nowTs).toLocaleString("ar-SY")
   });
   setBalDB("orders", orders);
 
   if (typeof updateUserUI === "function") updateUserUI();
   if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح!`);
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supOrderId})`);
 }
 
 function injectBalanceCardIfOpen() {
