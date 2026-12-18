@@ -1,613 +1,473 @@
-// --- store.js (عرض الأقسام المضافة من الإدارة فقط + الإيداع + الطلبات + محرك ربط API المواقع) ---
+// --- store.js (إدارة المتجر + التسعير ونسب الربح + عرض الأقسام + بطاقة رصيد سيريتيل) ---
 
-let currentDepositCurrency = "USD";
-let activeDepositMethod = null;
-let depositReceiptBase64 = "";
-let displayCurrency = (typeof getDB === "function") ? getDB("display_currency", "USD") : "USD";
-const STORE_EXCHANGE_RATE = 155;
-const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-let currentParentCategory = null;
-let lastNotifCount = -1;
+const SYRIATEL_BALANCE_PACKAGES = [
+  1.92, 2.88, 3.84, 4.8, 5.76, 9.61, 20.19, 23.07, 24.03, 25.96,
+  30.76, 40.38, 45.19, 48.07, 52.88, 62.5, 68.26, 72.11, 77.88, 81.73,
+  86.53, 96.15, 100.96, 105.76, 115.38, 130.76, 144.23, 160.57, 163.46, 173.07,
+  183.65, 192.3, 211.53, 240.38, 288.46, 317.3, 370.19, 432.69, 480.76, 576.92,
+  721.15, 769.23, 951.92
+];
 
-const SUPPLIER_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
-const DEFAULT_SUPPLIER_BASE = "https://api.shams4store.com";
-const DEFAULT_SUPPLIER_TOKEN = "";
-
-function getAdminWhatsAppNumber() {
-  const s = getDB("site_settings", {});
-  const raw = (s.whatsapp || getDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
-  if (!raw) return "963957455972";
-  return raw.startsWith("09") ? "963" + raw.slice(1) : raw;
+function getDB(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null || raw === undefined || raw === "") return fallback;
+    return JSON.parse(raw);
+  } catch (e) {
+    return fallback;
+  }
 }
 
-function isCurrentUserAdmin(u) {
-  if (!u) return false;
-  return Boolean(
-    u.isAdmin === true ||
-    u.role === "الأسطورة" ||
-    u.role === "Admin" ||
-    (u.email && u.email.toLowerCase() === "fhdsd686@gmail.com") ||
-    (u.name && u.name.toLowerCase() === "mohannad kard")
-  );
+function setDB(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {}
 }
 
-function promptChangeUserWhatsApp() {
-  const users = getDB("users", []);
-  if (!users[0] || !users[0].name || users[0].name === "زائر") {
-    if (typeof openAuthModal === "function") openAuthModal();
-    return;
-  }
-  const currentPhone = users[0].phone || users[0].whatsapp || "";
-  const entered = prompt("أدخل رقم الواتساب الخاص بك:", currentPhone);
-  if (entered === null) return;
-  const cleanPhone = entered.trim();
-  users[0].phone = cleanPhone;
-  users[0].whatsapp = cleanPhone;
-  setDB("users", users);
-
-  const registry = getDB("cloud_users_registry", {});
-  const regKey = (users[0].email || users[0].name || "").toLowerCase().trim();
-  if (registry[regKey]) {
-    registry[regKey].phone = cleanPhone;
-    registry[regKey].whatsapp = cleanPhone;
-    setDB("cloud_users_registry", registry);
-  }
-  updateUserUI();
-  alert(cleanPhone ? `✅ تم حفظ رقم الواتساب: ${cleanPhone}` : "تم مسح رقم الواتساب.");
-}
-
-function generateUUIDv4() {
-  if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
-  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
-    const r = (Math.random() * 16) | 0;
-    return (c === "x" ? r : (r & 0x3) | 0x8).toString(16);
-  });
-}
-
-function detectSupplierAdapter(customUrl = "", customToken = "", forcedType = "") {
-  const savedUrl = (customUrl || getDB("supplier_api_url", "") || `${DEFAULT_SUPPLIER_BASE}/client/api/products`).trim();
-  const savedToken = (customToken || getDB("supplier_api_key", "") || DEFAULT_SUPPLIER_TOKEN).trim();
-  let baseUrl = DEFAULT_SUPPLIER_BASE;
-  try { baseUrl = new URL(savedUrl).origin; } catch (e) {}
-  const lower = savedUrl.toLowerCase();
-
-  let type = forcedType;
-  if (!type) {
-    if (lower.includes("/client/api")) {
-      type = "shams_style";
-    } else if (lower.includes("parabyte") || lower.includes("/api/v2/products") || lower.includes("/api/v2/order")) {
-      type = "parabyte_v2";
-    } else if (lower.endsWith("/api/v2") || lower.endsWith("/api/v2/") || lower.endsWith("/api") || lower.includes("action=services") || lower.includes("smm")) {
-      type = "smm_panel";
-    } else {
-      type = "rest_generic";
-    }
-  }
-
-  if (type === "shams_style") {
-    return {
-      type,
-      productsUrl: savedUrl,
-      baseUrl,
-      orderUrl: `${baseUrl}/client/api/newOrder`,
-      checkUrl: `${baseUrl}/client/api/check`,
-      token: savedToken
-    };
-  }
-  if (type === "parabyte_v2") {
-    return {
-      type,
-      productsUrl: savedUrl,
-      baseUrl,
-      orderUrl: `${baseUrl}/api/v2/order`,
-      checkUrl: `${baseUrl}/api/v2/check`,
-      token: savedToken
-    };
-  }
-  if (type === "smm_panel") {
-    const cleanEndpoint = savedUrl.split("?")[0];
-    return {
-      type,
-      productsUrl: cleanEndpoint,
-      baseUrl,
-      orderUrl: cleanEndpoint,
-      checkUrl: cleanEndpoint,
-      token: savedToken
-    };
-  }
-  return {
-    type: "rest_generic",
-    productsUrl: savedUrl,
-    baseUrl,
-    orderUrl: savedUrl.replace(/\/(products|services)\/?$/i, "/orders"),
-    checkUrl: savedUrl.replace(/\/(products|services)\/?$/i, "/orders"),
-    token: savedToken
-  };
-}
-
-function getActiveSupplierConfig(product = null) {
-  if (product && product.supplierApiUrl && product.supplierApiKey) {
-    return detectSupplierAdapter(product.supplierApiUrl, product.supplierApiKey, product.supplierApiType || "");
-  }
-  return detectSupplierAdapter();
-}
-
-function cleanupExpiredOrders24h() {
-  const orders = getDB("orders", []);
-  if (!Array.isArray(orders) || orders.length === 0) return [];
-  const now = Date.now();
-  const freshOrders = orders.filter(o => {
-    const createdTime = Number(o.timestamp || (String(o.id || "").startsWith("ord_") ? String(o.id).split("_")[1] : 0));
-    if (!createdTime || isNaN(createdTime)) return true;
-    return (now - createdTime) < TWENTY_FOUR_HOURS_MS;
-  });
-  if (freshOrders.length !== orders.length) {
-    setDB("orders", freshOrders);
-  }
-  return freshOrders;
-}
-
-function getUserDailyOrdersStats(user) {
-  const freshOrders = cleanupExpiredOrders24h();
-  if (!user || !user.name || user.name === "زائر") {
-    return { count: 0, totalUSD: 0, userOrders: [] };
-  }
-  const uName = (user.name || "").toLowerCase().trim();
-  const uEmail = (user.email || "").toLowerCase().trim();
-
-  const userOrders = freshOrders.filter(o => {
-    if (!o.userName && !o.userEmail) return true;
-    const oName = (o.userName || "").toLowerCase().trim();
-    const oEmail = (o.userEmail || "").toLowerCase().trim();
-    return (uName && oName === uName) || (uEmail && oEmail === uEmail);
-  });
-
-  const totalUSD = userOrders.reduce((sum, o) => sum + Number(o.price || 0), 0);
-  return { count: userOrders.length, totalUSD, userOrders };
-}
-
-document.addEventListener("DOMContentLoaded", () => {
-  try { cleanupExpiredOrders24h(); } catch (e) {}
-  try { loadSiteSettings(); } catch (e) {}
-  try { renderCategories(); } catch (e) {}
-  try { updateUserUI(); } catch (e) {}
-  try { initSavedTheme(); } catch (e) {}
-  try { checkIncomingNotifications(); } catch (e) {}
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  if (typeof checkAuthGate === "function") checkAuthGate();
-});
-
-function isNotificationForUser(notif, user) {
-  if (!notif || !user) return false;
-  if (notif.targetAll === true) return true;
-  const uName = (user.name || "").toLowerCase().trim();
-  const uFull = (user.fullname || "").toLowerCase().trim();
-  const uEmail = (user.email || "").toLowerCase().trim();
-  const nName = (notif.userName || "").toLowerCase().trim();
-  const nEmail = (notif.userEmail || "").toLowerCase().trim();
-  return (
-    (nEmail && uEmail && nEmail === uEmail) ||
-    (nName && (nName === uName || nName === uFull || nName === uEmail))
-  );
-}
-
-function checkIncomingNotifications() {
-  const users = getDB("users", []);
-  const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
-  if (!currentUser) return;
-  const notifications = getDB("user_notifications", []);
-  const myUnread = notifications.filter(n => isNotificationForUser(n, currentUser) && !n.read);
-  if (lastNotifCount !== -1 && myUnread.length > lastNotifCount) {
-    const newest = myUnread[0];
-    if (newest) alert(`🔔 إشعار جديد:\n${newest.title}\n${newest.message}`);
-  }
-  lastNotifCount = myUnread.length;
+function isCurrentUserAdmin(userObj) {
+  if (!userObj) return false;
+  if (userObj.isAdmin === true) return true;
+  const mail = String(userObj.email || "").trim().toLowerCase();
+  const name = String(userObj.name || "").trim().toLowerCase();
+  return mail === "fhdsd686@gmail.com" || name === "mohannad kard";
 }
 
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
-  const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
-  const globalPercent = Number(getDB("global_profit_percent", 0));
-  const categoryOffers = getDB("category_profit_percents", {});
-  let appliedPercent = globalPercent;
-  if (product.categoryId && categoryOffers[product.categoryId] !== undefined && categoryOffers[product.categoryId] !== "") {
-    appliedPercent = Number(categoryOffers[product.categoryId]);
+  const basePrice = Number(
+    product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0)
+  );
+  if (isNaN(basePrice) || basePrice <= 0) return 0;
+
+  let profitPercent = 0;
+  const globalPct = parseFloat(getDB("global_profit_percent", 0));
+  if (!isNaN(globalPct)) {
+    profitPercent = globalPct;
   }
-  if (product.customPercent !== undefined && product.customPercent !== "") {
-    appliedPercent = Number(product.customPercent);
+
+  const catOffers = getDB("category_profit_percents", {}) || {};
+  if (product.categoryId && catOffers[product.categoryId] !== undefined && catOffers[product.categoryId] !== "") {
+    const catPct = parseFloat(catOffers[product.categoryId]);
+    if (!isNaN(catPct)) profitPercent = catPct;
   }
-  return Number((supplierPrice + (supplierPrice * (appliedPercent / 100))).toFixed(5));
+
+  if (product.customPercent !== undefined && product.customPercent !== "" && product.customPercent !== null) {
+    const prodPct = parseFloat(product.customPercent);
+    if (!isNaN(prodPct)) profitPercent = prodPct;
+  }
+
+  const finalVal = basePrice + (basePrice * (profitPercent / 100));
+  return Number(finalVal.toFixed(4));
 }
 
-function toggleDisplayCurrency(e) {
-  if (e) e.stopPropagation();
-  displayCurrency = (displayCurrency === "USD") ? "SYP" : "USD";
-  setDB("display_currency", displayCurrency);
-  updateUserUI();
-  if (typeof onPackageSelectChange === "function") onPackageSelectChange(true);
-}
+function ensureSyriatelBalancePackages() {
+  const existingCats = getDB("categories", []);
+  const catsArr = Array.isArray(existingCats) ? existingCats : [];
+  let balanceCat = catsArr.find(
+    c => c && (
+      c.id === "cat_syriatel_balance" ||
+      String(c.name || "").trim() === "رصيد سيريتيل" ||
+      String(c.name || "").trim().toLowerCase() === "رصيد syriatel"
+    )
+  );
 
-function formatStoreAmount(usdAmount) {
-  const val = Number(usdAmount || 0);
-  return displayCurrency === "SYP" ? `${(val * STORE_EXCHANGE_RATE).toFixed(2)} ل.س` : `${val.toFixed(3)} $`;
-}
-
-function initSavedTheme() {
-  const savedTheme = getDB("site_theme", "dark");
-  const icon = document.getElementById("theme-icon");
-  const label = document.getElementById("theme-status-label");
-  const isLight = savedTheme === "light";
-  document.body.classList.toggle("dark-drawer", !isLight);
-  document.body.classList.toggle("light-mode", isLight);
-  if (icon) { icon.className = isLight ? "fa-solid fa-sun" : "fa-solid fa-moon"; icon.style.color = isLight ? "#f59e0b" : "#38bdf8"; }
-  if (label) label.innerText = isLight ? "الوضع المظلم: معطل (نهاري)" : "الوضع المظلم: مفعل";
-}
-
-function toggleTheme() {
-  setDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
-  initSavedTheme();
-}
-
-function showOrderDetailsModal(orderId) {
-  const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
-  if (!order) return;
-  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
-  if (!modal || !titleEl || !bodyEl) return;
-  const createdMs = Number(order.timestamp || Date.now());
-  const remainingHrs = Math.max(0, Math.ceil((TWENTY_FOUR_HOURS_MS - (Date.now() - createdMs)) / (1000 * 60 * 60)));
-
-  titleEl.innerText = "تفاصيل الطلب";
-  bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
-    <p><strong>المنتج:</strong> ${order.packageName}</p>
-    <p><strong>الكمية:</strong> ${order.qty || 1}</p>
-    ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
-    <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
-    <p><strong>الحالة:</strong> ${order.status}</p>
-    <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
-    <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
-  </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
-  modal.classList.remove("hidden");
-}
-
-function openFeatureModal(type) {
-  toggleSidebar(false);
-  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
-  if (!modal || !titleEl || !bodyEl) return;
-  const users = getDB("users", []);
-  const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
-
-  if (type === "orders") {
-    titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
-    const stats = getUserDailyOrdersStats(currentUser);
-    const orders = stats.userOrders;
-    bodyEl.innerHTML = `
-      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
-        <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
-        <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
-      </div>
-    ` + (orders.length ? orders.map(o => `
-      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
-        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
-        <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
-        <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
-      </div>
-    `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
-  } else if (type === "notifications") {
-    titleEl.innerText = "الإشعارات";
-    const allNotifs = getDB("user_notifications", []);
-    const myNotifs = currentUser ? allNotifs.filter(n => isNotificationForUser(n, currentUser)) : [];
-    bodyEl.innerHTML = myNotifs.length
-      ? myNotifs.map(n => `<div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;"><strong style="color:#38bdf8;">${n.title}</strong><p style="font-size:0.82rem;margin-top:4px;">${n.message}</p></div>`).join("")
-      : `<div style="background:#0f172a;padding:12px;border-radius:12px;font-size:0.84rem;color:#94a3b8;text-align:center;">أهلاً بك في Mohannad kard</div>`;
+  if (!balanceCat) {
+    balanceCat = {
+      id: "cat_syriatel_balance",
+      name: "رصيد Syriatel",
+      parentId: null,
+      isBalanceSection: true,
+      image: ""
+    };
+    catsArr.unshift(balanceCat);
+    setDB("categories", catsArr);
   } else {
-    titleEl.innerText = "معلومات الحساب";
-    bodyEl.innerHTML = `<div style="background:#0f172a;padding:14px;border-radius:12px;text-align:center;">
-      <p style="margin-bottom:8px;">الاسم: <strong style="color:#fff;">${currentUser ? (currentUser.fullname || currentUser.name) : "زائر"}</strong></p>
-      <p style="margin-bottom:8px;">البريد الإلكتروني: <strong style="color:#38bdf8;" dir="ltr">${currentUser?.email || "غير مسجل"}</strong></p>
-      <p style="margin-bottom:8px;">المستوى: <strong style="color:#fbbf24;">${currentUser ? (currentUser.role || "عضو") : "زائر"}</strong></p>
-      <p style="margin:0;">واتساب: <strong style="color:#10b981;" dir="ltr">${currentUser?.phone || "غير مسجل"}</strong></p>
-    </div>`;
+    balanceCat.isBalanceSection = true;
+    setDB("categories", catsArr);
   }
-  modal.classList.remove("hidden");
-}
 
-function closeFeatureModal() { document.getElementById("feature-modal")?.classList.add("hidden"); }
+  const existingProds = getDB("products", []);
+  const prodsArr = Array.isArray(existingProds) ? existingProds : [];
+  const currentCatProds = prodsArr.filter(p => p && p.categoryId === balanceCat.id);
 
-function checkMaintenanceGate() {
-  const modal = document.getElementById("maintenance-modal");
-  const users = getDB("users", []);
-  if (modal) modal.classList.toggle("hidden", !(getDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
-}
-
-function loadSiteSettings() {
-  const def = ["https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"];
-  const s = getDB("site_settings", { name: "Mohannad kard", logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80", banners: def, whatsapp: "0957455972" });
-  if (document.getElementById("site-logo") && s.logo) document.getElementById("site-logo").src = s.logo;
-  if (document.getElementById("site-title")) document.getElementById("site-title").innerText = s.name || s.siteName || "Mohannad kard";
-  const banners = (s.banners && s.banners.length) ? s.banners : def;
-  const imgEl = document.getElementById("main-banner-img");
-  if (imgEl) imgEl.src = banners[0];
-
-  const waNum = getAdminWhatsAppNumber();
-  const drawerWa = document.getElementById("drawer-whatsapp-link");
-  if (drawerWa) drawerWa.href = `https://wa.me/${waNum}`;
-  const maintWa = document.getElementById("maintenance-whatsapp-link");
-  if (maintWa) maintWa.href = `https://wa.me/${waNum}?text=${encodeURIComponent("مرحباً، أستفسر عن موعد انتهاء صيانة المتجر")}`;
-}
-
-function handleBannerClick() {
-  const channelUrl = getDB("whatsapp_channel_link", "") || (getDB("site_settings", {}).whatsappChannel || "");
-  if (channelUrl && channelUrl.startsWith("http")) window.open(channelUrl, "_blank");
-}
-
-function promptChangeUserAvatar() {
-  const users = getDB("users", []);
-  const url = prompt("ضع رابط صورتك الشخصية:");
-  if (url && users[0]) { users[0].avatar = url.trim(); setDB("users", users); updateUserUI(); }
-}
-
-function openDepositModal() {
-  toggleSidebar(false);
-  const users = getDB("users", []);
-  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
-  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  let methods = getDB("depositMethods", fallback);
-  if (!Array.isArray(methods) || !methods.length) methods = fallback;
-  if (methods.length) {
-    if (!activeDepositMethod) activeDepositMethod = methods[0];
-    const sel = document.getElementById("deposit-methods-selector");
-    if (sel) sel.innerHTML = methods.map(m => `<button type="button" class="method-pill-btn ${activeDepositMethod.id === m.id ? 'active' : ''}" onclick="selectDepositMethod('${m.id}')"><span>${m.name}</span></button>`).join("");
-    if (document.getElementById("deposit-active-name")) document.getElementById("deposit-active-name").innerText = activeDepositMethod.name;
-    if (document.getElementById("deposit-display-account")) document.getElementById("deposit-display-account").innerText = activeDepositMethod.account;
-    if (document.getElementById("deposit-active-qr")) document.getElementById("deposit-active-qr").src = activeDepositMethod.qrImage || `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(activeDepositMethod.account)}`;
+  if (!currentCatProds.length) {
+    const generated = SYRIATEL_BALANCE_PACKAGES.map((val, idx) => ({
+      id: `syr_pkg_${idx + 1}_${val}`,
+      categoryId: balanceCat.id,
+      name: `باقة ${val}`,
+      packageValue: val,
+      supplierPriceUSD: val,
+      priceUSD: val,
+      isBalancePackage: true,
+      desc: "الخدمة وحدات سيريتيل لاحق الدفع. التحويل يعمل تلقائياً. ملاحظة: عدم وضع رمز النداء +963، أرقام سيريتيل تبدأ بـ 094، 095، 096."
+    }));
+    setDB("products", [...generated, ...prodsArr]);
+    return { category: balanceCat, packages: generated };
   }
-  document.getElementById("deposit-modal")?.classList.remove("hidden");
+
+  return { category: balanceCat, packages: currentCatProds };
 }
 
-function selectDepositMethod(id) {
-  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const found = getDB("depositMethods", fallback).find(m => m.id === id);
-  if (found) { activeDepositMethod = found; openDepositModal(); }
+function isBalanceCategoryObj(cat) {
+  if (!cat) return false;
+  if (cat.isBalanceSection || cat.id === "cat_syriatel_balance") return true;
+  const n = String(cat.name || "").toLowerCase();
+  return n.includes("رصيد") || n.includes("syriatel") || n.includes("سيريتيل");
 }
 
-function closeDepositModal() { document.getElementById("deposit-modal")?.classList.add("hidden"); }
-function copyDepositNumber() { if (activeDepositMethod) navigator.clipboard.writeText(activeDepositMethod.account).then(() => alert("تم النسخ")); }
-function setDepositCurrency(c) { currentDepositCurrency = c; document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD"); document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP"); calculateDepositConversion(); }
-function calculateDepositConversion() {
-  const v = parseFloat(document.getElementById("deposit-input-val")?.value) || 0;
-  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : STORE_EXCHANGE_RATE;
-  const el = document.getElementById("deposit-converted-val");
-  if (el) el.innerText = currentDepositCurrency === "USD" ? `${v.toFixed(2)} $` : `${(v / rate).toFixed(3)} $`;
-}
-function onDepositFileChosen(e) {
-  const f = e.target.files[0]; if (!f) return;
-  const r = new FileReader(); r.onload = ev => { depositReceiptBase64 = ev.target.result; }; r.readAsDataURL(f);
-}
-
-async function handleDepositSubmit(e) {
-  e.preventDefault();
-  const users = getDB("users", []);
-  const currentUser = users[0] || {};
-  const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
-  const sender = document.getElementById("deposit-sender-info").value.trim();
-  const note = (document.getElementById("deposit-note")?.value || "").trim();
-  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : STORE_EXCHANGE_RATE;
-  const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
-  const methodName = activeDepositMethod?.name || "شام كاش";
-
-  const reqs = getDB("deposit_requests", []);
-  reqs.unshift({
-    id: "dep_" + Date.now(),
-    userName: currentUser.name || "زائر",
-    userEmail: currentUser.email || "",
-    methodName,
-    amountUSD,
-    amount: amountUSD,
-    sender,
-    note,
-    receipt: depositReceiptBase64,
-    date: new Date().toLocaleString("ar-SY"),
-    status: "معلق"
-  });
-  setDB("deposit_requests", reqs);
-
-  try {
-    await fetch(SUPPLIER_WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "deposit_request", method: methodName, amount: amountUSD, sender, timestamp: new Date().toISOString() })
-    });
-  } catch (err) {}
-
-  closeDepositModal();
-  const adminWa = getAdminWhatsAppNumber();
-  const adminMsg = encodeURIComponent(`🔔 طلب إيداع جديد\nالمستخدم: ${currentUser.name || "زائر"}\nالوسيلة: ${methodName}\nالمبلغ: $${amountUSD.toFixed(2)}\nالمرسل: ${sender}`);
-  if (confirm("✅ تم تسجيل طلب الشحن بنجاح!\nاضغط موافق لإرسال إشعار للإدارة عبر واتساب:")) {
-    window.open(`https://wa.me/${adminWa}?text=${adminMsg}`, "_blank");
+function getBalanceExchangeRate() {
+  const methods = getDB("depositMethods", typeof initialDepositMethods !== "undefined" ? initialDepositMethods : []);
+  if (Array.isArray(methods)) {
+    const found = methods.find(m => m && Number(m.rate) > 0);
+    if (found) return Number(found.rate);
   }
+  return 155;
+}
+
+function getBalanceOrderHost() {
+  const candidates = [
+    document.getElementById("service-order-container"),
+    document.getElementById("category-products-container"),
+    document.getElementById("order-view"),
+    document.getElementById("product-order-section"),
+    document.getElementById("main-content"),
+    document.querySelector("main")
+  ];
+  return candidates.find(el => Boolean(el)) || null;
 }
 
 function renderCategories(filterText = "") {
-  const container = document.getElementById("categories-container");
+  ensureSyriatelBalancePackages();
+  const grid =
+    document.getElementById("categories-grid") ||
+    document.getElementById("category-products-container");
+  if (!grid) return;
+
+  const cats = (getDB("categories", []) || []).filter(c => c && c.name && !c.parentId);
+  const q = String(filterText || "").trim().toLowerCase();
+  const filtered = q ? cats.filter(c => String(c.name || "").toLowerCase().includes(q)) : cats;
+
+  if (!filtered.length) {
+    grid.innerHTML = `<p style="color:#94a3b8;text-align:center;padding:18px;">لا توجد أقسام مطابقة حالياً.</p>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map(cat => `
+    <div onclick="openCategoryById('${cat.id}')" style="background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.25);border-radius:16px;padding:14px;cursor:pointer;text-align:center;color:#f8fafc;">
+      ${cat.image ? `<img src="${cat.image}" alt="${cat.name}" style="width:52px;height:52px;object-fit:cover;border-radius:12px;margin:0 auto 8px;display:block;">` : `<div style="width:52px;height:52px;border-radius:12px;background:rgba(2,132,199,0.2);color:#38bdf8;display:flex;align-items:center;justify-content:center;margin:0 auto 8px;font-size:1.2rem;"><i class="fa-solid fa-layer-group"></i></div>`}
+      <div style="font-weight:800;font-size:0.92rem;">${cat.name}</div>
+    </div>
+  `).join("");
+}
+
+function openCategoryById(catId) {
+  const cats = getDB("categories", []) || [];
+  const cat = cats.find(c => c && c.id === catId);
+  if (!cat) return;
+
+  if (isBalanceCategoryObj(cat)) {
+    const allProds = getDB("products", []) || [];
+    const catProds = allProds.filter(p => p && p.categoryId === cat.id);
+    renderShamsBalanceCard(cat, catProds);
+    return;
+  }
+
+  const subCats = cats.filter(c => c && c.parentId === cat.id);
+  const container = getBalanceOrderHost();
   if (!container) return;
-  const cats = getDB("categories", []);
-  const q = (filterText || "").trim().toLowerCase();
-  const mainCats = (Array.isArray(cats) ? cats : []).filter(c => c && !c.parentId && c.name && c.name.toLowerCase().includes(q));
-  container.innerHTML = "";
-  const defImg = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
-  mainCats.forEach(cat => {
-    const item = document.createElement("div");
-    item.className = "cat-app-item";
-    item.onclick = () => openCategory(cat.id, cat.name, cat.image, null);
-    const imgSrc = (cat.image && cat.image.trim().length > 10) ? cat.image : defImg;
-    item.innerHTML = `<div class="cat-app-avatar"><img src="${imgSrc}" alt="${cat.name}" onerror="this.src='${defImg}'"></div><span class="cat-app-label">${cat.name}</span>`;
-    container.appendChild(item);
-  });
+
+  if (subCats.length) {
+    container.innerHTML = `
+      <div style="max-width:520px;margin:12px auto;background:#0c1527;border:1px solid rgba(56,189,248,0.25);border-radius:18px;padding:16px;color:#fff;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+          <strong>${cat.name}</strong>
+          <button type="button" onclick="cancelShamsBalanceCard()" style="background:#1e293b;color:#38bdf8;border:none;padding:6px 12px;border-radius:8px;cursor:pointer;">رجوع</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;">
+          ${subCats.map(sc => `
+            <div onclick="openCategoryById('${sc.id}')" style="background:#060d1c;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;text-align:center;cursor:pointer;">
+              <div style="font-weight:700;font-size:0.86rem;">${sc.name}</div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const products = (getDB("products", []) || []).filter(p => p && p.categoryId === cat.id);
+  renderStandardCategoryProducts(cat, products);
 }
 
-function filterCategories() { renderCategories(document.getElementById("category-search")?.value.trim() || ""); }
+function renderStandardCategoryProducts(cat, products) {
+  const container = getBalanceOrderHost();
+  if (!container) return;
 
-function openCategory(catId, catName, catImage, parentInfo = null) {
+  const rate = getBalanceExchangeRate();
+
+  if (!products.length) {
+    container.innerHTML = `
+      <div style="max-width:480px;margin:14px auto;background:#0c1527;border:1px solid rgba(56,189,248,0.25);border-radius:18px;padding:18px;text-align:center;color:#cbd5e1;">
+        <div style="font-weight:800;font-size:1rem;color:#fff;margin-bottom:8px;">${cat.name}</div>
+        <p style="font-size:0.86rem;color:#94a3b8;">لا توجد منتجات في هذا القسم حالياً.</p>
+        <button type="button" onclick="cancelShamsBalanceCard()" style="margin-top:10px;background:#0284c7;color:#fff;border:none;padding:8px 16px;border-radius:10px;font-weight:700;cursor:pointer;">رجوع للأقسام</button>
+      </div>
+    `;
+    return;
+  }
+
+  const optionsHtml = products.map((p, idx) => {
+    const finalUSD = calculateProductFinalPrice(p);
+    const sypVal = (finalUSD * rate).toFixed(2);
+    return `<option value="${p.id}" data-usd="${finalUSD}" data-syp="${sypVal}" ${idx === 0 ? "selected" : ""}>${p.name} (${finalUSD.toFixed(3)} $)</option>`;
+  }).join("");
+
+  const firstUSD = calculateProductFinalPrice(products[0]);
+
+  container.innerHTML = `
+    <div style="max-width:460px;margin:14px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.28);border-radius:20px;padding:18px;color:#f8fafc;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <strong style="font-size:1rem;">${cat.name}</strong>
+        <button type="button" onclick="cancelShamsBalanceCard()" style="background:transparent;color:#38bdf8;border:1px solid rgba(56,189,248,0.35);padding:5px 10px;border-radius:10px;font-size:0.78rem;cursor:pointer;">رجوع</button>
+      </div>
+      <div style="margin-bottom:12px;">
+        <input type="text" id="std-order-target" placeholder="أدخل المعرف (ID) أو الرابط أو الحساب" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.25);border-radius:12px;padding:11px 13px;color:#fff;box-sizing:border-box;">
+      </div>
+      <div style="margin-bottom:12px;">
+        <select id="std-order-prod" onchange="updateStdOrderPrice()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.25);border-radius:12px;padding:11px 13px;color:#38bdf8;font-weight:700;box-sizing:border-box;">
+          ${optionsHtml}
+        </select>
+      </div>
+      <div style="margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;background:#050b18;padding:10px 12px;border-radius:12px;">
+        <span style="color:#94a3b8;font-size:0.84rem;">السعر المطلوب:</span>
+        <strong id="std-order-price" style="color:#38bdf8;" dir="ltr">$ ${firstUSD.toFixed(3)}</strong>
+      </div>
+      <button type="button" onclick="submitStdOrder('${cat.id}')" style="width:100%;background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:12px;padding:11px;font-weight:800;cursor:pointer;">تأكيد الطلب</button>
+    </div>
+  `;
+}
+
+function updateStdOrderPrice() {
+  const sel = document.getElementById("std-order-prod");
+  const priceEl = document.getElementById("std-order-price");
+  if (!sel || !priceEl) return;
+  const usd = Number(sel.options[sel.selectedIndex]?.getAttribute("data-usd") || 0);
+  priceEl.innerText = `$ ${usd.toFixed(3)}`;
+}
+
+function submitStdOrder(catId) {
+  const target = (document.getElementById("std-order-target")?.value || "").trim();
+  const prodId = document.getElementById("std-order-prod")?.value;
+  const prod = (getDB("products", []) || []).find(p => p && p.id === prodId);
+  if (!target) {
+    alert("⚠️ يرجى إدخال المعرف أو الرابط المطلوب.");
+    return;
+  }
+  if (!prod) return;
+
+  const finalPriceUSD = calculateProductFinalPrice(prod);
   const users = getDB("users", []);
-  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
-  currentParentCategory = parentInfo;
-  document.getElementById("categories-container")?.classList.add("hidden");
-  document.querySelector(".search-pill-box")?.classList.add("hidden");
-  document.getElementById("products-view")?.classList.remove("hidden");
-  document.getElementById("current-category-title").innerText = catName;
-  const container = document.getElementById("products-container");
-  const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
-
-  const allCats = getDB("categories", []);
-  const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
-  if (subs.length > 0) {
-    container.className = "categories-app-grid";
-    container.innerHTML = subs.map(s => `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${s.image || defImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${s.image || defImg}"></div><span class="cat-app-label">${s.name}</span></div>`).join("");
+  const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
+  if (!activeUser) {
+    if (typeof openAuthModal === "function") openAuthModal(false);
     return;
   }
 
-  const catProducts = (getDB("products", []) || []).filter(p => p.categoryId === catId);
-  if (!catProducts.length) {
-    container.className = "service-order-wrapper";
-    container.innerHTML = `<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
+  const currentBal = Number(activeUser.balanceUSD || 0);
+  if (currentBal < finalPriceUSD) {
+    alert(`⚠️ رصيدك غير كافٍ. المطلوب: $${finalPriceUSD.toFixed(3)} ورصيدك الحالي: $${currentBal.toFixed(3)}.`);
     return;
   }
 
-  let opts = `<option value="" disabled selected>اختر الباقة أو الخدمة</option>`;
-  catProducts.forEach(p => {
-    const unitUSD = calculateProductFinalPrice(p);
-    opts += `<option value="${p.id}" data-price="${unitUSD}">${p.name} (${formatStoreAmount(unitUSD)})</option>`;
+  const nextBal = Number((currentBal - finalPriceUSD).toFixed(3));
+  activeUser.balanceUSD = nextBal;
+  activeUser.balance = nextBal;
+  setDB("users", [activeUser]);
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
+      u.balanceUSD = nextBal;
+      u.balance = nextBal;
+    }
   });
+  setDB("cloud_users_registry", regObj);
 
-  container.className = "service-order-wrapper";
-  container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
-    <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
-      <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
-      <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
-      <div class="field-block"><label class="field-label">الكمية</label><input type="number" id="srv-qty-input" class="field-input" min="1" step="1" value="1" oninput="onPackageSelectChange()" dir="ltr"></div>
-      <div class="order-summary-bar"><span>السعر المطلوب:</span><strong id="srv-price-display" style="color:var(--accent-cyan);font-size:1.1rem;">${formatStoreAmount(0)}</strong></div>
-      <button type="submit" id="btn-submit-service-order" class="btn-confirm-order"><i class="fa-solid fa-paper-plane"></i> تأكيد الطلب والشحن الفوري</button>
-    </form>`;
-}
-
-function onPackageSelectChange() {
-  const select = document.getElementById("srv-package-select");
-  const display = document.getElementById("srv-price-display");
-  const qty = Math.max(1, parseFloat(document.getElementById("srv-qty-input")?.value || "1") || 1);
-  if (!select || !display) return;
-  const opt = select.options[select.selectedIndex];
-  const unitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
-  display.innerText = formatStoreAmount(unitUSD * qty);
-}
-
-async function handleServiceOrder(e, catId, catName) {
-  e.preventDefault();
-  const users = getDB("users", []);
-  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
-  const prodId = document.getElementById("srv-package-select")?.value;
-  const allProducts = getDB("products", []) || [];
-  const product = allProducts.find(p => p.id === prodId);
-  if (!product) return;
-
-  const rawTarget = (document.getElementById("srv-target-input")?.value || "").trim();
-  const orderQty = Math.max(1, parseFloat(document.getElementById("srv-qty-input")?.value || "1") || 1);
-  const totalPrice = Number((calculateProductFinalPrice(product) * orderQty).toFixed(3));
-
-  if ((users[0].balanceUSD || 0) < totalPrice) {
-    alert("⚠️ رصيدك لا يكفي لإتمام الطلب.");
-    return;
-  }
-
-  const btn = document.getElementById("btn-submit-service-order");
-  if (btn) { btn.disabled = true; btn.innerText = "جاري الإرسال..."; }
-
-  const supCfg = getActiveSupplierConfig(product);
-  const supId = (product.supplierId || "").trim();
-  const uuid = generateUUIDv4();
-  let supOrderId = uuid;
-  let orderStatus = "تم الإرسال ✓";
-
-  if (supId && supCfg.token) {
-    try {
-      let res;
-      if (supCfg.type === "smm_panel") {
-        const u = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(orderQty)}&link=${encodeURIComponent(rawTarget)}`;
-        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
-      } else {
-        const u = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(orderQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
-        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
-      }
-      const raw = await res.text();
-      let result = {};
-      try { result = JSON.parse(raw); } catch (err) {}
-      if (result.order_id || result.id || result.order || result.data?.order_id) {
-        supOrderId = result.data?.order_id || result.order_id || result.order || result.id || uuid;
-        orderStatus = "تم الإرسال للمورد ✓";
-      }
-    } catch (err) {}
-  }
-
-  users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
-  setDB("users", users);
-
-  const nowTs = Date.now();
-  const orders = cleanupExpiredOrders24h();
+  const orders = getDB("orders", []) || [];
   orders.unshift({
-    id: "ord_" + nowTs,
-    timestamp: nowTs,
-    userName: users[0].name,
-    userEmail: users[0].email || "",
-    supplierOrderId: supOrderId,
-    categoryName: catName,
-    packageName: product.name,
-    qty: orderQty,
-    target: rawTarget,
-    price: totalPrice,
-    date: new Date(nowTs).toLocaleString("ar-SY"),
-    status: orderStatus
+    id: "ORD_" + Date.now(),
+    productName: `${prod.name} - ${target}`,
+    categoryId: catId,
+    target,
+    quantity: 1,
+    price: finalPriceUSD,
+    status: "قيد التنفيذ",
+    date: new Date().toLocaleString("ar-SY")
   });
   setDB("orders", orders);
 
-  if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
-  updateUserUI();
-  alert("✅ تم إرسال الطلب بنجاح!");
-  backToCategories();
+  if (typeof updateUserUI === "function") updateUserUI();
+  document.getElementById("std-order-target").value = "";
+  alert("✅ تم تأكيد الطلب بنجاح.");
 }
 
-function backToCategories() {
-  if (currentParentCategory) { const p = currentParentCategory; currentParentCategory = null; openCategory(p.id, p.name, p.image, null); return; }
-  document.getElementById("products-view")?.classList.add("hidden");
-  document.getElementById("categories-container")?.classList.remove("hidden");
-  document.querySelector(".search-pill-box")?.classList.remove("hidden");
+function renderShamsBalanceCard(cat, packages) {
+  const container = getBalanceOrderHost();
+  if (!container) return;
+
+  const seeded = ensureSyriatelBalancePackages();
+  const activeCat = cat || seeded?.category || { id: "cat_syriatel_balance", name: "رصيد Syriatel" };
+  const activePackages = Array.isArray(packages) && packages.length
+    ? packages
+    : (seeded?.packages || []);
+
+  const rate = getBalanceExchangeRate();
+
+  const optionsHtml = activePackages.map((pkg, i) => {
+    const finalUSD = calculateProductFinalPrice(pkg);
+    const sypVal = (finalUSD * rate).toFixed(3);
+    const labelVal = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
+    return `<option value="${pkg.id}" data-usd="${finalUSD}" data-syp="${sypVal}" ${i === 0 ? "selected" : ""}>الكمية ${labelVal}</option>`;
+  }).join("");
+
+  const firstPkg = activePackages[0];
+  const firstUSD = firstPkg ? calculateProductFinalPrice(firstPkg) : 0;
+  const firstSYP = (firstUSD * rate).toFixed(3);
+
+  container.innerHTML = `
+    <div id="shams-balance-custom-card" style="max-width:440px;margin:14px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
+        <div style="background:linear-gradient(135deg,#0284c7,#0369a1);border:1px solid rgba(56,189,248,0.55);border-radius:14px;padding:8px 12px;min-width:116px;">
+          <div id="shams-bal-usd" style="font-size:0.95rem;font-weight:800;color:#fff;" dir="ltr">$ ${firstUSD.toFixed(3)}</div>
+          <div id="shams-bal-syp" style="font-size:0.86rem;font-weight:800;color:#e0f2fe;margin-top:2px;" dir="ltr">${firstSYP} SYP</div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;margin-top:4px;">
+          <i class="fa-regular fa-heart" style="color:#38bdf8;"></i>
+          <span>${activeCat.name || "رصيد Syriatel"}</span>
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <input type="text" id="shams-bal-phone" placeholder="أدخل الرقم بدون النداء" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#fff;font-size:0.9rem;outline:none;box-sizing:border-box;">
+      </div>
+
+      <div style="margin-bottom:16px;">
+        <select id="shams-bal-select" onchange="updateShamsBalancePrice()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#38bdf8;font-size:0.92rem;font-weight:800;outline:none;box-sizing:border-box;">
+          ${optionsHtml}
+        </select>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px;">
+        <button type="button" onclick="cancelShamsBalanceCard()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.6);border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+          إلغاء
+        </button>
+        <button type="button" onclick="submitShamsBalanceOrder('${activeCat.id}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+          شراء
+        </button>
+      </div>
+
+      <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.75;color:#cbd5e1;">
+        <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">الخدمة وحدات سيريتيل لاحق الدفع</div>
+        <div>"التحويل يعمل تلقائياً، مدة التنفيذ سريعة."</div>
+        <div style="color:#f87171;font-weight:700;margin-top:6px;">ملاحظة: - عدم وضع رمز النداء +963 -</div>
+        <div style="color:#38bdf8;font-weight:700;">أرقام سيريتيل تبدأ بـ 094، 095، 096."</div>
+      </div>
+    </div>
+  `;
 }
 
-function updateUserUI() {
+function updateShamsBalancePrice() {
+  const sel = document.getElementById("shams-bal-select");
+  if (!sel) return;
+  const opt = sel.options[sel.selectedIndex];
+  const usd = Number(opt?.getAttribute("data-usd") || 0);
+  const syp = Number(opt?.getAttribute("data-syp") || 0);
+  if (document.getElementById("shams-bal-usd")) {
+    document.getElementById("shams-bal-usd").innerText = `$ ${usd.toFixed(3)}`;
+  }
+  if (document.getElementById("shams-bal-syp")) {
+    document.getElementById("shams-bal-syp").innerText = `${syp.toFixed(3)} SYP`;
+  }
+}
+
+function cancelShamsBalanceCard() {
+  if (typeof goHome === "function") {
+    goHome();
+  } else {
+    renderCategories();
+  }
+}
+
+function submitShamsBalanceOrder(catId) {
+  const phone = (document.getElementById("shams-bal-phone")?.value || "").trim();
+  const sel = document.getElementById("shams-bal-select");
+  const prodId = sel?.value;
+  const products = getDB("products", []) || [];
+  const pkg = products.find(p => p && p.id === prodId);
+
+  if (!phone) {
+    alert("⚠️ يرجى إدخال رقم سيريتيل بدون النداء.");
+    return;
+  }
+  if (!pkg) {
+    alert("⚠️ يرجى اختيار باقة صالحة.");
+    return;
+  }
+
+  const finalPriceUSD = calculateProductFinalPrice(pkg);
   const users = getDB("users", []);
-  const user = (Array.isArray(users) && users[0] && users[0].name !== "زائر")
-    ? users[0]
-    : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" };
-  const balUSD = Number(user.balanceUSD || 0);
-  const balSYP = (balUSD * STORE_EXCHANGE_RATE).toFixed(2);
-  const hBal = document.getElementById("header-balance-usd");
-  if (hBal) hBal.innerHTML = `${displayCurrency === "SYP" ? balSYP + " ل.س" : balUSD.toFixed(3) + " $"} <span onclick="toggleDisplayCurrency(event)" style="background:rgba(56,189,248,0.2);color:#38bdf8;padding:1px 6px;border-radius:8px;font-size:0.72rem;">⇄</span>`;
-  const dBal = document.getElementById("drawer-balance-text");
-  if (dBal) dBal.innerText = displayCurrency === "SYP" ? `${balSYP} ل.س` : `$ ${balUSD.toFixed(3)}`;
-  if (document.getElementById("side-user-name")) document.getElementById("side-user-name").innerText = user.fullname || user.name || "زائر";
-  if (document.getElementById("side-user-email")) document.getElementById("side-user-email").innerText = user.email || "";
-  if (document.getElementById("side-user-rank")) document.getElementById("side-user-rank").innerText = user.role || "عضو";
-  if (document.getElementById("header-user-rank")) document.getElementById("header-user-rank").innerText = user.role || "عضو";
-  if (document.getElementById("drawer-avatar")) document.getElementById("drawer-avatar").src = user.avatar || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80";
-  const waLabel = document.getElementById("user-whatsapp-label");
-  if (waLabel) waLabel.innerText = user.phone ? `واتساب: ${user.phone}` : "إضافة / تغيير رقم واتساب";
-  const adminLink = document.getElementById("admin-panel-link");
-  if (adminLink) adminLink.style.display = isCurrentUserAdmin(user) ? "flex" : "none";
+  const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
+  if (!activeUser) {
+    if (typeof openAuthModal === "function") openAuthModal(false);
+    return;
+  }
+
+  const currentBal = Number(activeUser.balanceUSD || 0);
+  if (currentBal < finalPriceUSD) {
+    alert(`⚠️ رصيدك غير كافٍ. المطلوب: $${finalPriceUSD.toFixed(3)} ورصيدك الحالي: $${currentBal.toFixed(3)}.`);
+    return;
+  }
+
+  const nextBal = Number((currentBal - finalPriceUSD).toFixed(3));
+  activeUser.balanceUSD = nextBal;
+  activeUser.balance = nextBal;
+  setDB("users", [activeUser]);
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
+      u.balanceUSD = nextBal;
+      u.balance = nextBal;
+    }
+  });
+  setDB("cloud_users_registry", regObj);
+
+  const orders = getDB("orders", []) || [];
+  orders.unshift({
+    id: "ORD_" + Date.now(),
+    productName: `${pkg.name} - ${phone}`,
+    categoryId: catId,
+    target: phone,
+    quantity: 1,
+    price: finalPriceUSD,
+    status: "قيد التنفيذ",
+    date: new Date().toLocaleString("ar-SY")
+  });
+  setDB("orders", orders);
+
+  if (typeof updateUserUI === "function") updateUserUI();
+  if (document.getElementById("shams-bal-phone")) {
+    document.getElementById("shams-bal-phone").value = "";
+  }
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح!`);
 }
 
-function showStore() { currentParentCategory = null; backToCategories(); toggleSidebar(false); }
-function toggleSidebar(force) {
-  const drawer = document.getElementById("sidebar-drawer"), backdrop = document.getElementById("drawer-backdrop");
-  if (!drawer || !backdrop) return;
-  const isOpen = (typeof force === "boolean") ? !force : drawer.classList.contains("open");
-  drawer.classList.toggle("open", !isOpen);
-  backdrop.classList.toggle("hidden", isOpen);
-}
+(function initStoreOnLoad() {
+  try {
+    ensureSyriatelBalancePackages();
+    renderCategories();
+  } catch (e) {}
+})();
