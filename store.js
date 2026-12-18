@@ -21,8 +21,17 @@ const SYRIATEL_BALANCE_PACKAGES = [
   721.15, 769.23, 951.92
 ];
 
-// سعر الوحدة الواحدة بالدولار (1.92 تقابل ≈ 0.013 $)
+const MTN_BALANCE_PACKAGES = [
+  10, 12, 15, 20, 25, 30, 35, 40, 50, 60,
+  70, 85, 90, 100, 110, 150, 170, 190, 200, 230,
+  260, 280, 300, 320, 340, 360, 400, 420, 440, 460,
+  480, 500, 550, 600, 650, 700, 750, 1000, 1500, 2000,
+  2500, 3000, 3500, 3600, 4500, 4800, 5000, 5500, 6000, 7200
+];
+
+// سعر الوحدة الواحدة بالدولار (نفس سعر سيريتيل: 1.92 تقابل ≈ 0.013 $)
 const SYRIATEL_UNIT_PRICE_USD = 0.013 / 1.92;
+const MTN_UNIT_PRICE_USD = SYRIATEL_UNIT_PRICE_USD;
 
 function getAdminWhatsAppNumber() {
   const s = getDB("site_settings", {});
@@ -155,24 +164,23 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
     ""
   ).trim();
 
+  const isMtnPkg = Boolean(product && (product.isMtnBalancePackage || String(product.categoryId || "").includes("mtn")));
   let supId = String(
     (product && (product.supplierId || product.serviceId || product.externalId)) ||
-    getDB("syriatel_supplier_service_id", "") ||
+    (isMtnPkg ? getDB("mtn_supplier_service_id", "") : getDB("syriatel_supplier_service_id", "")) ||
     ""
   ).trim();
 
   if (!supId && product && product.isBalancePackage) {
     const allProds = getDB("products", []) || [];
-    const matchedSupProd = allProds.find(p =>
-      p &&
-      !p.isBalancePackage &&
-      p.supplierId &&
-      (
-        String(p.name || "").includes(String(product.packageValue || "")) ||
-        String(p.name || "").toLowerCase().includes("syriatel") ||
-        String(p.name || "").includes("سيريتيل")
-      )
-    );
+    const matchedSupProd = allProds.find(p => {
+      if (!p || p.isBalancePackage || !p.supplierId) return false;
+      const nm = String(p.name || "").toLowerCase();
+      if (isMtnPkg) {
+        return nm.includes("mtn") || nm.includes("ام تي ان");
+      }
+      return nm.includes(String(product.packageValue || "")) || nm.includes("syriatel") || nm.includes("سيريتيل");
+    });
     if (matchedSupProd) {
       supId = String(matchedSupProd.supplierId).trim();
     }
@@ -560,19 +568,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   const container = document.getElementById("products-container");
   const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
-  const isBalCat =
-    catId === "cat_syriatel_balance" ||
-    String(catName || "").toLowerCase().includes("syriatel") ||
-    String(catName || "").includes("سيريتيل") ||
-    String(catName || "").includes("رصيد");
-
-  if (isBalCat && container) {
-    const { cat, packages } = ensureBalancePackagesReady();
-    container.className = "service-order-wrapper";
-    container.innerHTML = buildShamsStyleBalanceHTML(catName || cat.name || "رصيد Syriatel", catId || cat.id, packages);
-    return;
-  }
-
+  // 1) أولاً: إذا كان للقسم أقسام فرعية (مثل: رصيد Syriatel و رصيد MTN)، اعرضها ولا تفتح بطاقة سيريتيل مباشرة
   const allCats = getDB("categories", []);
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
@@ -581,6 +577,35 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
+  // 2) ثانياً: بطاقة رصيد MTN
+  const lowerName = String(catName || "").toLowerCase();
+  const isMtnBalCat =
+    catId === "cat_mtn_balance" ||
+    lowerName.includes("mtn") ||
+    lowerName.includes("ام تي ان");
+
+  if (isMtnBalCat && container) {
+    const { cat, packages } = ensureMtnBalancePackagesReady(catId, catName);
+    container.className = "service-order-wrapper";
+    container.innerHTML = buildShamsStyleBalanceHTML(catName || cat.name || "رصيد MTN", catId || cat.id, packages, "mtn");
+    return;
+  }
+
+  // 3) ثالثاً: بطاقة رصيد Syriatel
+  const isSyriatelBalCat =
+    catId === "cat_syriatel_balance" ||
+    lowerName.includes("syriatel") ||
+    lowerName.includes("سيريتيل") ||
+    lowerName.includes("سيرتيل");
+
+  if (isSyriatelBalCat && container) {
+    const { cat, packages } = ensureBalancePackagesReady(catId, catName);
+    container.className = "service-order-wrapper";
+    container.innerHTML = buildShamsStyleBalanceHTML(catName || cat.name || "رصيد Syriatel", catId || cat.id, packages, "syriatel");
+    return;
+  }
+
+  // 4) رابعاً: عرض منتجات أي قسم آخر
   const catProducts = (getDB("products", []) || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
@@ -709,7 +734,7 @@ function toggleSidebar(force) {
 }
 
 // ==========================================
-// بطاقة رصيد سيريتيل (الـ 43 باقة + حساب نسبة الربح من الأدمن + السعر بالدولار والليرة)
+// بطاقتا رصيد سيريتيل (43 باقة) و رصيد MTN (51 باقة) + حساب نسبة الربح
 // ==========================================
 
 function getBalDB(key, fallback = null) {
@@ -753,22 +778,24 @@ function getBalRateSYP() {
   return STORE_EXCHANGE_RATE || 155;
 }
 
-function ensureBalancePackagesReady() {
+function ensureBalancePackagesReady(forcedCatId = "", forcedCatName = "") {
   const cats = getBalDB("categories", []);
   const catsArr = Array.isArray(cats) ? cats : [];
-  let balCat = catsArr.find(
-    c => c && (
-      c.id === "cat_syriatel_balance" ||
-      String(c.name || "").toLowerCase().includes("syriatel") ||
-      String(c.name || "").includes("سيريتيل") ||
-      String(c.name || "").includes("رصيد")
-    )
-  );
+  let balCat = forcedCatId
+    ? catsArr.find(c => c && c.id === forcedCatId)
+    : catsArr.find(
+        c => c && (
+          c.id === "cat_syriatel_balance" ||
+          String(c.name || "").toLowerCase().includes("syriatel") ||
+          String(c.name || "").includes("سيريتيل") ||
+          String(c.name || "").includes("سيرتيل")
+        )
+      );
 
   if (!balCat) {
     balCat = {
-      id: "cat_syriatel_balance",
-      name: "رصيد Syriatel",
+      id: forcedCatId || "cat_syriatel_balance",
+      name: forcedCatName || "رصيد Syriatel",
       parentId: null,
       isBalanceSection: true
     };
@@ -780,10 +807,10 @@ function ensureBalancePackagesReady() {
   const prodsArr = Array.isArray(prods) ? prods : [];
   const existingMap = new Map(
     prodsArr
-      .filter(p => p && p.categoryId === balCat.id && p.isBalancePackage)
+      .filter(p => p && p.categoryId === balCat.id && p.isBalancePackage && !p.isMtnBalancePackage)
       .map(p => [String(p.packageValue), p])
   );
-  const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isBalancePackage));
+  const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isBalancePackage && !p.isMtnBalancePackage));
 
   const generated = SYRIATEL_BALANCE_PACKAGES.map((val, idx) => {
     const prevPkg = existingMap.get(String(val));
@@ -796,7 +823,8 @@ function ensureBalancePackagesReady() {
       supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
       supplierPriceUSD: realPriceUSD,
       priceUSD: realPriceUSD,
-      isBalancePackage: true
+      isBalancePackage: true,
+      isMtnBalancePackage: false
     };
   });
 
@@ -804,7 +832,60 @@ function ensureBalancePackagesReady() {
   return { cat: balCat, packages: generated };
 }
 
-function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
+function ensureMtnBalancePackagesReady(forcedCatId = "", forcedCatName = "") {
+  const cats = getBalDB("categories", []);
+  const catsArr = Array.isArray(cats) ? cats : [];
+  let balCat = forcedCatId
+    ? catsArr.find(c => c && c.id === forcedCatId)
+    : catsArr.find(
+        c => c && (
+          c.id === "cat_mtn_balance" ||
+          String(c.name || "").toLowerCase().includes("mtn") ||
+          String(c.name || "").includes("ام تي ان")
+        )
+      );
+
+  if (!balCat) {
+    balCat = {
+      id: forcedCatId || "cat_mtn_balance",
+      name: forcedCatName || "رصيد MTN",
+      parentId: null,
+      isBalanceSection: true
+    };
+    catsArr.unshift(balCat);
+    setBalDB("categories", catsArr);
+  }
+
+  const prods = getBalDB("products", []);
+  const prodsArr = Array.isArray(prods) ? prods : [];
+  const existingMap = new Map(
+    prodsArr
+      .filter(p => p && p.categoryId === balCat.id && p.isMtnBalancePackage)
+      .map(p => [String(p.packageValue), p])
+  );
+  const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isMtnBalancePackage));
+
+  const generated = MTN_BALANCE_PACKAGES.map((val, idx) => {
+    const prevPkg = existingMap.get(String(val));
+    const realPriceUSD = Number((val * MTN_UNIT_PRICE_USD).toFixed(5));
+    return {
+      id: `mtn_pkg_${idx + 1}_${val}`,
+      categoryId: balCat.id,
+      name: `باقة ${val}`,
+      packageValue: val,
+      supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
+      supplierPriceUSD: realPriceUSD,
+      priceUSD: realPriceUSD,
+      isBalancePackage: true,
+      isMtnBalancePackage: true
+    };
+  });
+
+  setBalDB("products", [...generated, ...updatedProds]);
+  return { cat: balCat, packages: generated };
+}
+
+function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syriatel") {
   const rate = getBalRateSYP();
   const optionsHtml = packages.map((pkg, idx) => {
     const usd = getBalProfitPrice(pkg);
@@ -815,6 +896,9 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
 
   const firstUsd = packages[0] ? getBalProfitPrice(packages[0]) : 0;
   const firstSyp = (firstUsd * rate).toFixed(3);
+  const isMtn = provider === "mtn";
+  const noteTitle = isMtn ? "الخدمة وحدات MTN" : "الخدمة وحدات سيريتيل لاحق الدفع";
+  const notePrefixes = isMtn ? `أرقام MTN تبدأ بـ 094، 095، 096.` : `أرقام سيريتيل تبدأ بـ 094، 095، 096.`;
 
   return `
     <div id="mohannad-shams-balance-box" style="max-width:440px;margin:12px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
@@ -826,7 +910,7 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
 
         <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;margin-top:4px;">
           <i class="fa-regular fa-heart" style="color:#38bdf8;"></i>
-          <span>${catTitle || "رصيد Syriatel"}</span>
+          <span>${catTitle || (isMtn ? "رصيد MTN" : "رصيد Syriatel")}</span>
         </div>
       </div>
 
@@ -850,10 +934,10 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
       </div>
 
       <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.75;color:#cbd5e1;">
-        <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">الخدمة وحدات سيريتيل لاحق الدفع</div>
+        <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">${noteTitle}</div>
         <div>"التحويل يعمل تلقائياً، مدة التنفيذ سريعة."</div>
         <div style="color:#f87171;font-weight:700;margin-top:6px;">ملاحظة: - عدم وضع رمز النداء +963 -</div>
-        <div style="color:#38bdf8;font-weight:700;">أرقام سيريتيل تبدأ بـ 094، 095، 096."</div>
+        <div style="color:#38bdf8;font-weight:700;">"${notePrefixes}"</div>
       </div>
     </div>
   `;
@@ -884,7 +968,7 @@ async function onShamsBalanceBuy(catId) {
   const prodId = document.getElementById("msh-bal-select")?.value;
   const pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
   if (!phone) {
-    alert("⚠️ يرجى إدخال رقم سيريتيل بدون النداء.");
+    alert("⚠️ يرجى إدخال الرقم بدون النداء.");
     return;
   }
   if (!pkg) return;
@@ -937,7 +1021,7 @@ async function onShamsBalanceBuy(catId) {
     userName: activeUser.name,
     userEmail: activeUser.email || "",
     supplierOrderId: supResult.supplierOrderId,
-    categoryName: "رصيد Syriatel",
+    categoryName: pkg.isMtnBalancePackage ? "رصيد MTN" : "رصيد Syriatel",
     packageName: `${pkg.name} - ${phone}`,
     qty: 1,
     target: phone,
@@ -959,19 +1043,20 @@ function injectBalanceCardIfOpen() {
     if (!el || el.closest("#mohannad-shams-balance-box")) return false;
     const txt = String(el.innerText || "");
     const hasOldFormFields = txt.includes("المعرف (ID)") && txt.includes("الكمية") && txt.includes("تأكيد الطلب");
-    const isBalancePage = txt.toLowerCase().includes("syriatel") || txt.includes("سيريتيل");
-    return hasOldFormFields && isBalancePage && el.querySelectorAll("input, select, button").length >= 3;
+    const isSyriatelPage = txt.toLowerCase().includes("syriatel") || txt.includes("سيريتيل") || txt.includes("سيرتيل");
+    return hasOldFormFields && isSyriatelPage && el.querySelectorAll("input, select, button").length >= 3;
   });
 
   if (oldForm) {
     const { cat, packages } = ensureBalancePackagesReady();
-    oldForm.innerHTML = buildShamsStyleBalanceHTML(cat.name || "رصيد Syriatel", cat.id, packages);
+    oldForm.innerHTML = buildShamsStyleBalanceHTML(cat.name || "رصيد Syriatel", cat.id, packages, "syriatel");
   }
 }
 
 (function startBalanceWatcher() {
   try {
     ensureBalancePackagesReady();
+    ensureMtnBalancePackagesReady();
     const obs = new MutationObserver(() => {
       try { injectBalanceCardIfOpen(); } catch (e) {}
     });
