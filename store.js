@@ -611,3 +611,260 @@ function toggleSidebar(force) {
   drawer.classList.toggle("open", !isOpen);
   backdrop.classList.toggle("hidden", isOpen);
 }
+// ==========================================
+// ربط تلقائي لبطاقة رصيد سيريتيل (بدون الحاجة لمعرفة اسم الدالة أو الـ ID)
+// ==========================================
+
+const SYRIATEL_BALANCE_PACKAGES = [
+  1.92, 2.88, 3.84, 4.8, 5.76, 9.61, 20.19, 23.07, 24.03, 25.96,
+  30.76, 40.38, 45.19, 48.07, 52.88, 62.5, 68.26, 72.11, 77.88, 81.73,
+  86.53, 96.15, 100.96, 105.76, 115.38, 130.76, 144.23, 160.57, 163.46, 173.07,
+  183.65, 192.3, 211.53, 240.38, 288.46, 317.3, 370.19, 432.69, 480.76, 576.92,
+  721.15, 769.23, 951.92
+];
+
+function getBalDB(key, fallback = null) {
+  try {
+    if (typeof getDB === "function") return getDB(key, fallback);
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function setBalDB(key, value) {
+  try {
+    if (typeof setDB === "function") return setDB(key, value);
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {}
+}
+
+function getBalProfitPrice(pkg) {
+  if (!pkg) return 0;
+  if (typeof calculateProductFinalPrice === "function") {
+    return Number(calculateProductFinalPrice(pkg) || 0);
+  }
+  const base = Number(pkg.supplierPriceUSD !== undefined ? pkg.supplierPriceUSD : (pkg.priceUSD || 0));
+  let pct = parseFloat(getBalDB("global_profit_percent", 0)) || 0;
+  const catOffers = getBalDB("category_profit_percents", {}) || {};
+  if (pkg.categoryId && catOffers[pkg.categoryId] !== undefined && catOffers[pkg.categoryId] !== "") {
+    const cPct = parseFloat(catOffers[pkg.categoryId]);
+    if (!isNaN(cPct)) pct = cPct;
+  }
+  return Number((base + base * (pct / 100)).toFixed(4));
+}
+
+function getBalRateSYP() {
+  const methods = getBalDB("depositMethods", []);
+  if (Array.isArray(methods)) {
+    const m = methods.find(item => item && Number(item.rate) > 0);
+    if (m) return Number(m.rate);
+  }
+  return 155;
+}
+
+function ensureBalancePackagesReady() {
+  const cats = getBalDB("categories", []);
+  const catsArr = Array.isArray(cats) ? cats : [];
+  let balCat = catsArr.find(
+    c => c && (
+      c.id === "cat_syriatel_balance" ||
+      String(c.name || "").toLowerCase().includes("syriatel") ||
+      String(c.name || "").includes("سيريتيل") ||
+      String(c.name || "").includes("رصيد")
+    )
+  );
+
+  if (!balCat) {
+    balCat = {
+      id: "cat_syriatel_balance",
+      name: "رصيد Syriatel",
+      parentId: null,
+      isBalanceSection: true
+    };
+    catsArr.unshift(balCat);
+    setBalDB("categories", catsArr);
+  }
+
+  const prods = getBalDB("products", []);
+  const prodsArr = Array.isArray(prods) ? prods : [];
+  let catProds = prodsArr.filter(p => p && p.categoryId === balCat.id);
+
+  if (!catProds.length) {
+    catProds = SYRIATEL_BALANCE_PACKAGES.map((val, idx) => ({
+      id: `syr_pkg_${idx + 1}_${val}`,
+      categoryId: balCat.id,
+      name: `باقة ${val}`,
+      packageValue: val,
+      supplierPriceUSD: val,
+      priceUSD: val,
+      isBalancePackage: true
+    }));
+    setBalDB("products", [...catProds, ...prodsArr]);
+  }
+
+  return { cat: balCat, packages: catProds };
+}
+
+function buildShamsStyleBalanceHTML(catTitle, catId, packages) {
+  const rate = getBalRateSYP();
+  const optionsHtml = packages.map((pkg, idx) => {
+    const usd = getBalProfitPrice(pkg);
+    const syp = (usd * rate).toFixed(3);
+    const label = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
+    return `<option value="${pkg.id}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
+  }).join("");
+
+  const firstUsd = packages[0] ? getBalProfitPrice(packages[0]) : 0;
+  const firstSyp = (firstUsd * rate).toFixed(3);
+
+  return `
+    <div id="mohannad-shams-balance-box" style="max-width:440px;margin:12px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
+        <div style="background:linear-gradient(135deg,#0284c7,#0369a1);border:1px solid rgba(56,189,248,0.55);border-radius:14px;padding:8px 12px;min-width:116px;">
+          <div id="msh-bal-usd" style="font-size:0.95rem;font-weight:800;color:#fff;" dir="ltr">$ ${firstUsd.toFixed(3)}</div>
+          <div id="msh-bal-syp" style="font-size:0.86rem;font-weight:800;color:#e0f2fe;margin-top:2px;" dir="ltr">${firstSyp} SYP</div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;margin-top:4px;">
+          <i class="fa-regular fa-heart" style="color:#38bdf8;"></i>
+          <span>${catTitle || "رصيد Syriatel"}</span>
+        </div>
+      </div>
+
+      <div style="margin-bottom:12px;">
+        <input type="text" id="msh-bal-phone" placeholder="أدخل الرقم بدون النداء" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#fff;font-size:0.9rem;outline:none;box-sizing:border-box;">
+      </div>
+
+      <div style="margin-bottom:16px;">
+        <select id="msh-bal-select" onchange="onShamsBalanceSelectChange()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#38bdf8;font-size:0.92rem;font-weight:800;outline:none;box-sizing:border-box;">
+          ${optionsHtml}
+        </select>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px;">
+        <button type="button" onclick="onShamsBalanceCancel()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.6);border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+          إلغاء
+        </button>
+        <button type="button" onclick="onShamsBalanceBuy('${catId}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+          شراء
+        </button>
+      </div>
+
+      <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.75;color:#cbd5e1;">
+        <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">الخدمة وحدات سيريتيل لاحق الدفع</div>
+        <div>"التحويل يعمل تلقائياً، مدة التنفيذ سريعة."</div>
+        <div style="color:#f87171;font-weight:700;margin-top:6px;">ملاحظة: - عدم وضع رمز النداء +963 -</div>
+        <div style="color:#38bdf8;font-weight:700;">أرقام سيريتيل تبدأ بـ 094، 095، 096."</div>
+      </div>
+    </div>
+  `;
+}
+
+function onShamsBalanceSelectChange() {
+  const sel = document.getElementById("msh-bal-select");
+  if (!sel) return;
+  const opt = sel.options[sel.selectedIndex];
+  const usd = Number(opt?.getAttribute("data-usd") || 0);
+  const syp = Number(opt?.getAttribute("data-syp") || 0);
+  if (document.getElementById("msh-bal-usd")) document.getElementById("msh-bal-usd").innerText = `$ ${usd.toFixed(3)}`;
+  if (document.getElementById("msh-bal-syp")) document.getElementById("msh-bal-syp").innerText = `${syp.toFixed(3)} SYP`;
+}
+
+function onShamsBalanceCancel() {
+  if (typeof goHome === "function") {
+    goHome();
+  } else {
+    location.reload();
+  }
+}
+
+function onShamsBalanceBuy(catId) {
+  const phone = (document.getElementById("msh-bal-phone")?.value || "").trim();
+  const prodId = document.getElementById("msh-bal-select")?.value;
+  const pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
+  if (!phone) {
+    alert("⚠️ يرجى إدخال رقم سيريتيل بدون النداء.");
+    return;
+  }
+  if (!pkg) return;
+
+  const finalPrice = getBalProfitPrice(pkg);
+  const users = getBalDB("users", []);
+  const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
+  if (!activeUser) {
+    if (typeof openAuthModal === "function") openAuthModal(false);
+    return;
+  }
+
+  const curBal = Number(activeUser.balanceUSD || 0);
+  if (curBal < finalPrice) {
+    alert(`⚠️ رصيدك غير كافٍ. المطلوب: $${finalPrice.toFixed(3)} ورصيدك الحالي: $${curBal.toFixed(3)}.`);
+    return;
+  }
+
+  const nextBal = Number((curBal - finalPrice).toFixed(3));
+  activeUser.balanceUSD = nextBal;
+  activeUser.balance = nextBal;
+  setBalDB("users", [activeUser]);
+
+  const regObj = getBalDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
+      u.balanceUSD = nextBal;
+      u.balance = nextBal;
+    }
+  });
+  setBalDB("cloud_users_registry", regObj);
+
+  const orders = getBalDB("orders", []) || [];
+  orders.unshift({
+    id: "ORD_" + Date.now(),
+    productName: `${pkg.name} - ${phone}`,
+    categoryId: catId,
+    target: phone,
+    quantity: 1,
+    price: finalPrice,
+    status: "قيد التنفيذ",
+    date: new Date().toLocaleString("ar-SY")
+  });
+  setBalDB("orders", orders);
+
+  if (typeof updateUserUI === "function") updateUserUI();
+  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح!`);
+}
+
+function injectBalanceCardIfOpen() {
+  if (document.getElementById("mohannad-shams-balance-box")) return;
+  const allBlocks = Array.from(document.querySelectorAll("div, section, form"));
+  const oldForm = allBlocks.find(el => {
+    if (!el || el.closest("#mohannad-shams-balance-box")) return false;
+    const txt = String(el.innerText || "");
+    const hasOldFormFields = txt.includes("المعرف (ID)") && txt.includes("الكمية") && txt.includes("تأكيد الطلب");
+    const isBalancePage = txt.toLowerCase().includes("syriatel") || txt.includes("سيريتيل");
+    return hasOldFormFields && isBalancePage && el.querySelectorAll("input, select, button").length >= 3;
+  });
+
+  if (oldForm) {
+    const { cat, packages } = ensureBalancePackagesReady();
+    oldForm.innerHTML = buildShamsStyleBalanceHTML(cat.name || "رصيد Syriatel", cat.id, packages);
+  }
+}
+
+(function startBalanceWatcher() {
+  try {
+    ensureBalancePackagesReady();
+    const obs = new MutationObserver(() => {
+      try { injectBalanceCardIfOpen(); } catch (e) {}
+    });
+    obs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    document.addEventListener("click", () => {
+      setTimeout(() => {
+        try { injectBalanceCardIfOpen(); } catch (e) {}
+      }, 60);
+    });
+  } catch (e) {}
+})();
