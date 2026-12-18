@@ -242,6 +242,68 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   }
 }
 
+// ==========================================
+// مزامنة حالة الطلبات من المورد لتحديثها إلى "مقبول ✓"
+// ==========================================
+async function syncOrdersStatusFromSupplier(ordersList = []) {
+  if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
+  const supCfg = getActiveSupplierConfig();
+  const token = String((supCfg && supCfg.token) || getDB("supplier_api_key", "") || "").trim();
+  if (!token || !supCfg || !supCfg.checkUrl || typeof SUPPLIER_WORKER_URL !== "string") {
+    return ordersList;
+  }
+
+  let changed = false;
+  const updated = await Promise.all(ordersList.map(async (ord) => {
+    const supOrdId = String(ord?.supplierOrderId || "").trim();
+    if (!supOrdId || supOrdId.startsWith("ord_") || supOrdId.includes("-")) return ord;
+    if (String(ord.status || "").includes("مقبول")) return ord;
+
+    try {
+      const cleanId = supOrdId.replace(/^ID_/i, "");
+      const checkTarget = supCfg.type === "smm_panel"
+        ? `${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`
+        : `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`;
+
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
+      const raw = await res.text();
+      let data = {};
+      try { data = JSON.parse(raw); } catch (e) {}
+
+      const rawStatus = String(
+        data?.data?.status ||
+        data?.status ||
+        data?.order_status ||
+        data?.state ||
+        ""
+      ).toLowerCase();
+
+      if (
+        rawStatus.includes("accept") ||
+        rawStatus.includes("complet") ||
+        rawStatus.includes("approv") ||
+        rawStatus.includes("success") ||
+        rawStatus.includes("مقبول") ||
+        rawStatus.includes("مكتمل")
+      ) {
+        changed = true;
+        return { ...ord, status: "مقبول ✓" };
+      }
+    } catch (e) {}
+    return ord;
+  }));
+
+  if (changed) {
+    const allOrders = getDB("orders", []);
+    if (Array.isArray(allOrders)) {
+      const mapById = new Map(updated.map(u => [String(u.id), u]));
+      const merged = allOrders.map(o => mapById.get(String(o.id)) || o);
+      setDB("orders", merged);
+    }
+  }
+  return updated;
+}
+
 function cleanupExpiredOrders24h() {
   const orders = getDB("orders", []);
   if (!Array.isArray(orders) || orders.length === 0) return [];
@@ -379,7 +441,7 @@ function showOrderDetailsModal(orderId) {
   modal.classList.remove("hidden");
 }
 
-function openFeatureModal(type) {
+async function openFeatureModal(type) {
   toggleSidebar(false);
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
@@ -389,7 +451,8 @@ function openFeatureModal(type) {
   if (type === "orders") {
     titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
     const stats = getUserDailyOrdersStats(currentUser);
-    const orders = stats.userOrders;
+    let orders = stats.userOrders;
+    orders = await syncOrdersStatusFromSupplier(orders);
     bodyEl.innerHTML = `
       <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
         <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
@@ -568,7 +631,6 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   const container = document.getElementById("products-container");
   const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
-  // 1) أولاً: إذا كان للقسم أقسام فرعية (مثل: رصيد Syriatel و رصيد MTN)، اعرضها ولا تفتح بطاقة سيريتيل مباشرة
   const allCats = getDB("categories", []);
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
@@ -577,7 +639,6 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  // 2) ثانياً: بطاقة رصيد MTN
   const lowerName = String(catName || "").toLowerCase();
   const isMtnBalCat =
     catId === "cat_mtn_balance" ||
@@ -591,7 +652,6 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  // 3) ثالثاً: بطاقة رصيد Syriatel
   const isSyriatelBalCat =
     catId === "cat_syriatel_balance" ||
     lowerName.includes("syriatel") ||
@@ -605,7 +665,6 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  // 4) رابعاً: عرض منتجات أي قسم آخر
   const catProducts = (getDB("products", []) || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
@@ -974,6 +1033,7 @@ async function onShamsBalanceBuy(catId) {
   if (!pkg) return;
 
   const finalPrice = getBalProfitPrice(pkg);
+  const selectedQty = Number(pkg.packageValue || 1);
   const users = getBalDB("users", []);
   const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
   if (!activeUser || !activeUser.name || activeUser.name === "زائر") {
@@ -990,7 +1050,7 @@ async function onShamsBalanceBuy(catId) {
   const buyBtn = document.getElementById("msh-bal-buy-btn");
   if (buyBtn) { buyBtn.disabled = true; buyBtn.innerText = "جاري الإرسال..."; }
 
-  const supResult = await sendOrderToSupplier(pkg, phone, 1);
+  const supResult = await sendOrderToSupplier(pkg, phone, selectedQty);
   if (buyBtn) { buyBtn.disabled = false; buyBtn.innerText = "شراء"; }
 
   if (!supResult.ok) {
@@ -1023,7 +1083,7 @@ async function onShamsBalanceBuy(catId) {
     supplierOrderId: supResult.supplierOrderId,
     categoryName: pkg.isMtnBalancePackage ? "رصيد MTN" : "رصيد Syriatel",
     packageName: `${pkg.name} - ${phone}`,
-    qty: 1,
+    qty: selectedQty,
     target: phone,
     price: finalPrice,
     status: supResult.status,
@@ -1032,39 +1092,4 @@ async function onShamsBalanceBuy(catId) {
   setBalDB("orders", orders);
 
   if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
-
-function injectBalanceCardIfOpen() {
-  if (document.getElementById("mohannad-shams-balance-box")) return;
-  const allBlocks = Array.from(document.querySelectorAll("div, section, form"));
-  const oldForm = allBlocks.find(el => {
-    if (!el || el.closest("#mohannad-shams-balance-box")) return false;
-    const txt = String(el.innerText || "");
-    const hasOldFormFields = txt.includes("المعرف (ID)") && txt.includes("الكمية") && txt.includes("تأكيد الطلب");
-    const isSyriatelPage = txt.toLowerCase().includes("syriatel") || txt.includes("سيريتيل") || txt.includes("سيرتيل");
-    return hasOldFormFields && isSyriatelPage && el.querySelectorAll("input, select, button").length >= 3;
-  });
-
-  if (oldForm) {
-    const { cat, packages } = ensureBalancePackagesReady();
-    oldForm.innerHTML = buildShamsStyleBalanceHTML(cat.name || "رصيد Syriatel", cat.id, packages, "syriatel");
-  }
-}
-
-(function startBalanceWatcher() {
-  try {
-    ensureBalancePackagesReady();
-    ensureMtnBalancePackagesReady();
-    const obs = new MutationObserver(() => {
-      try { injectBalanceCardIfOpen(); } catch (e) {}
-    });
-    obs.observe(document.body || document.documentElement, { childList: true, subtree: true });
-    document.addEventListener("click", () => {
-      setTimeout(() => {
-        try { injectBalanceCardIfOpen(); } catch (e) {}
-      }, 60);
-    });
-  } catch (e) {}
-})();
+  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-b
