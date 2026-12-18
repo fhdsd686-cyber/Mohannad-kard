@@ -64,25 +64,18 @@ function ensureSyriatelBalancePackages() {
   const existingCats = getDB("categories", []);
   const catsArr = Array.isArray(existingCats) ? existingCats : [];
   let balanceCat = catsArr.find(
-    c => c && (
-      c.id === "cat_syriatel_balance" ||
-      String(c.name || "").trim() === "رصيد سيريتيل" ||
-      String(c.name || "").trim().toLowerCase() === "رصيد syriatel"
-    )
+    c => c && (c.id === "cat_syriatel_balance" || String(c.name || "").trim() === "رصيد سيريتيل")
   );
 
   if (!balanceCat) {
     balanceCat = {
       id: "cat_syriatel_balance",
-      name: "رصيد Syriatel",
+      name: "رصيد سيريتيل",
       parentId: null,
       isBalanceSection: true,
       image: ""
     };
     catsArr.unshift(balanceCat);
-    setDB("categories", catsArr);
-  } else {
-    balanceCat.isBalanceSection = true;
     setDB("categories", catsArr);
   }
 
@@ -124,18 +117,6 @@ function getBalanceExchangeRate() {
   return 155;
 }
 
-function getBalanceOrderHost() {
-  const candidates = [
-    document.getElementById("service-order-container"),
-    document.getElementById("category-products-container"),
-    document.getElementById("order-view"),
-    document.getElementById("product-order-section"),
-    document.getElementById("main-content"),
-    document.querySelector("main")
-  ];
-  return candidates.find(el => Boolean(el)) || null;
-}
-
 function renderCategories(filterText = "") {
   ensureSyriatelBalancePackages();
   const grid =
@@ -173,7 +154,9 @@ function openCategoryById(catId) {
   }
 
   const subCats = cats.filter(c => c && c.parentId === cat.id);
-  const container = getBalanceOrderHost();
+  const container =
+    document.getElementById("service-order-container") ||
+    document.getElementById("category-products-container");
   if (!container) return;
 
   if (subCats.length) {
@@ -200,7 +183,9 @@ function openCategoryById(catId) {
 }
 
 function renderStandardCategoryProducts(cat, products) {
-  const container = getBalanceOrderHost();
+  const container =
+    document.getElementById("service-order-container") ||
+    document.getElementById("category-products-container");
   if (!container) return;
 
   const rate = getBalanceExchangeRate();
@@ -313,11 +298,13 @@ function submitStdOrder(catId) {
 }
 
 function renderShamsBalanceCard(cat, packages) {
-  const container = getBalanceOrderHost();
+  const container =
+    document.getElementById("service-order-container") ||
+    document.getElementById("category-products-container");
   if (!container) return;
 
   const seeded = ensureSyriatelBalancePackages();
-  const activeCat = cat || seeded?.category || { id: "cat_syriatel_balance", name: "رصيد Syriatel" };
+  const activeCat = cat || seeded?.category || { id: "cat_syriatel_balance", name: "رصيد سيريتيل" };
   const activePackages = Array.isArray(packages) && packages.length
     ? packages
     : (seeded?.packages || []);
@@ -326,49 +313,49 @@ function renderShamsBalanceCard(cat, packages) {
 
   const optionsHtml = activePackages.map((pkg, i) => {
     const finalUSD = calculateProductFinalPrice(pkg);
-    const sypVal = (finalUSD * rate).toFixed(3);
+    const sypVal = (finalUSD * rate).toFixed(2);
     const labelVal = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
-    return `<option value="${pkg.id}" data-usd="${finalUSD}" data-syp="${sypVal}" ${i === 0 ? "selected" : ""}>الكمية ${labelVal}</option>`;
+    return `<option value="${pkg.id}" data-usd="${finalUSD}" data-syp="${sypVal}" ${i === 0 ? "selected" : ""}>الكمية: ${labelVal}</option>`;
   }).join("");
 
   const firstPkg = activePackages[0];
   const firstUSD = firstPkg ? calculateProductFinalPrice(firstPkg) : 0;
-  const firstSYP = (firstUSD * rate).toFixed(3);
+  const firstSYP = (firstUSD * rate).toFixed(2);
 
   container.innerHTML = `
-    <div id="shams-balance-custom-card" style="max-width:440px;margin:14px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
+    <div style="max-width:460px;margin:14px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.28);border-radius:20px;padding:18px;color:#f8fafc;box-shadow:0 14px 35px rgba(2,132,199,0.18);">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
-        <div style="background:linear-gradient(135deg,#0284c7,#0369a1);border:1px solid rgba(56,189,248,0.55);border-radius:14px;padding:8px 12px;min-width:116px;">
-          <div id="shams-bal-usd" style="font-size:0.95rem;font-weight:800;color:#fff;" dir="ltr">$ ${firstUSD.toFixed(3)}</div>
-          <div id="shams-bal-syp" style="font-size:0.86rem;font-weight:800;color:#e0f2fe;margin-top:2px;" dir="ltr">${firstSYP} SYP</div>
+        <div style="background:rgba(2,132,199,0.16);border:1px solid rgba(56,189,248,0.45);border-radius:14px;padding:8px 12px;min-width:118px;">
+          <div id="shams-bal-usd" style="font-size:0.95rem;font-weight:800;color:#38bdf8;" dir="ltr">$ ${firstUSD.toFixed(3)}</div>
+          <div id="shams-bal-syp" style="font-size:0.84rem;font-weight:700;color:#e2e8f0;margin-top:2px;" dir="ltr">${firstSYP} SYP</div>
         </div>
 
-        <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;margin-top:4px;">
+        <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;">
           <i class="fa-regular fa-heart" style="color:#38bdf8;"></i>
-          <span>${activeCat.name || "رصيد Syriatel"}</span>
+          <span>${activeCat.name || "رصيد سيريتيل"}</span>
         </div>
       </div>
 
       <div style="margin-bottom:12px;">
-        <input type="text" id="shams-bal-phone" placeholder="أدخل الرقم بدون النداء" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#fff;font-size:0.9rem;outline:none;box-sizing:border-box;">
+        <input type="text" id="shams-bal-phone" placeholder="أدخل الرقم بدون النداء" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.25);border-radius:12px;padding:12px 14px;color:#fff;font-size:0.9rem;outline:none;box-sizing:border-box;">
       </div>
 
       <div style="margin-bottom:16px;">
-        <select id="shams-bal-select" onchange="updateShamsBalancePrice()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#38bdf8;font-size:0.92rem;font-weight:800;outline:none;box-sizing:border-box;">
+        <select id="shams-bal-select" onchange="updateShamsBalancePrice()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.25);border-radius:12px;padding:12px 14px;color:#38bdf8;font-size:0.92rem;font-weight:700;outline:none;box-sizing:border-box;">
           ${optionsHtml}
         </select>
       </div>
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px;">
-        <button type="button" onclick="cancelShamsBalanceCard()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.6);border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+        <button type="button" onclick="cancelShamsBalanceCard()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.55);border-radius:14px;padding:10px 14px;font-size:0.9rem;font-weight:800;cursor:pointer;">
           إلغاء
         </button>
-        <button type="button" onclick="submitShamsBalanceOrder('${activeCat.id}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
+        <button type="button" onclick="submitShamsBalanceOrder('${activeCat.id}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.9rem;font-weight:800;cursor:pointer;">
           شراء
         </button>
       </div>
 
-      <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.75;color:#cbd5e1;">
+      <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.7;color:#cbd5e1;">
         <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">الخدمة وحدات سيريتيل لاحق الدفع</div>
         <div>"التحويل يعمل تلقائياً، مدة التنفيذ سريعة."</div>
         <div style="color:#f87171;font-weight:700;margin-top:6px;">ملاحظة: - عدم وضع رمز النداء +963 -</div>
@@ -388,7 +375,7 @@ function updateShamsBalancePrice() {
     document.getElementById("shams-bal-usd").innerText = `$ ${usd.toFixed(3)}`;
   }
   if (document.getElementById("shams-bal-syp")) {
-    document.getElementById("shams-bal-syp").innerText = `${syp.toFixed(3)} SYP`;
+    document.getElementById("shams-bal-syp").innerText = `${syp.toFixed(2)} SYP`;
   }
 }
 
