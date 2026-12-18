@@ -29,7 +29,6 @@ const MTN_BALANCE_PACKAGES = [
   2500, 3000, 3500, 3600, 4500, 4800, 5000, 5500, 6000, 7200
 ];
 
-// سعر الوحدة الواحدة بالدولار (نفس سعر سيريتيل: 1.92 تقابل ≈ 0.013 $)
 const SYRIATEL_UNIT_PRICE_USD = 0.013 / 1.92;
 const MTN_UNIT_PRICE_USD = SYRIATEL_UNIT_PRICE_USD;
 
@@ -152,9 +151,6 @@ function getActiveSupplierConfig(product = null) {
   return detectSupplierAdapter();
 }
 
-// ==========================================
-// محرك التنفيذ الفعلي الموحد مع المورد (للرصيد وجميع الخدمات)
-// ==========================================
 async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   const supCfg = getActiveSupplierConfig(product);
   const token = String(
@@ -242,9 +238,6 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   }
 }
 
-// ==========================================
-// مزامنة حالة الطلبات من المورد لتحديثها إلى "مقبول ✓"
-// ==========================================
 async function syncOrdersStatusFromSupplier(ordersList = []) {
   if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
   const supCfg = getActiveSupplierConfig();
@@ -261,33 +254,40 @@ async function syncOrdersStatusFromSupplier(ordersList = []) {
 
     try {
       const cleanId = supOrdId.replace(/^ID_/i, "");
-      const checkTarget = supCfg.type === "smm_panel"
-        ? `${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`
-        : `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`;
+      const checkUrls = supCfg.type === "smm_panel"
+        ? [`${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`]
+        : [
+            `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`,
+            `${supCfg.checkUrl}?order_id=${encodeURIComponent(cleanId)}`,
+            `${supCfg.checkUrl}?id=${encodeURIComponent(cleanId)}`
+          ];
 
-      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
-      const raw = await res.text();
-      let data = {};
-      try { data = JSON.parse(raw); } catch (e) {}
+      for (const checkTarget of checkUrls) {
+        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
+        const raw = await res.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (e) {}
 
-      const rawStatus = String(
-        data?.data?.status ||
-        data?.status ||
-        data?.order_status ||
-        data?.state ||
-        ""
-      ).toLowerCase();
+        const rawStatus = String(
+          data?.data?.status ||
+          data?.data?.order_status ||
+          data?.status ||
+          data?.order_status ||
+          data?.state ||
+          ""
+        ).toLowerCase();
 
-      if (
-        rawStatus.includes("accept") ||
-        rawStatus.includes("complet") ||
-        rawStatus.includes("approv") ||
-        rawStatus.includes("success") ||
-        rawStatus.includes("مقبول") ||
-        rawStatus.includes("مكتمل")
-      ) {
-        changed = true;
-        return { ...ord, status: "مقبول ✓" };
+        if (
+          rawStatus.includes("accept") ||
+          rawStatus.includes("complet") ||
+          rawStatus.includes("approv") ||
+          rawStatus.includes("success") ||
+          rawStatus.includes("مقبول") ||
+          rawStatus.includes("مكتمل")
+        ) {
+          changed = true;
+          return { ...ord, status: "مقبول ✓" };
+        }
       }
     } catch (e) {}
     return ord;
@@ -950,7 +950,7 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syria
     const usd = getBalProfitPrice(pkg);
     const syp = (usd * rate).toFixed(3);
     const label = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
-    return `<option value="${pkg.id}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
+    return `<option value="${pkg.id}" data-val="${label}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
   }).join("");
 
   const firstUsd = packages[0] ? getBalProfitPrice(packages[0]) : 0;
@@ -1024,8 +1024,23 @@ function onShamsBalanceCancel() {
 
 async function onShamsBalanceBuy(catId) {
   const phone = (document.getElementById("msh-bal-phone")?.value || "").trim();
-  const prodId = document.getElementById("msh-bal-select")?.value;
-  const pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
+  const sel = document.getElementById("msh-bal-select");
+  const prodId = sel?.value;
+  const optVal = sel?.options?.[sel.selectedIndex]?.getAttribute("data-val");
+  let pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
+  if (!pkg && optVal) {
+    const numVal = Number(optVal);
+    pkg = {
+      id: prodId || `bal_custom_${numVal}`,
+      categoryId: catId || "cat_syriatel_balance",
+      name: `باقة ${numVal}`,
+      packageValue: numVal,
+      supplierPriceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
+      priceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
+      isBalancePackage: true,
+      isMtnBalancePackage: String(catId || "").includes("mtn")
+    };
+  }
   if (!phone) {
     alert("⚠️ يرجى إدخال الرقم بدون النداء.");
     return;
@@ -1033,7 +1048,7 @@ async function onShamsBalanceBuy(catId) {
   if (!pkg) return;
 
   const finalPrice = getBalProfitPrice(pkg);
-  const selectedQty = Number(pkg.packageValue || 1);
+  const selectedQty = Number(pkg.packageValue || optVal || 1);
   const users = getBalDB("users", []);
   const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
   if (!activeUser || !activeUser.name || activeUser.name === "زائر") {
@@ -1078,18 +1093,4 @@ async function onShamsBalanceBuy(catId) {
   orders.unshift({
     id: "ord_" + nowTs,
     timestamp: nowTs,
-    userName: activeUser.name,
-    userEmail: activeUser.email || "",
-    supplierOrderId: supResult.supplierOrderId,
-    categoryName: pkg.isMtnBalancePackage ? "رصيد MTN" : "رصيد Syriatel",
-    packageName: `${pkg.name} - ${phone}`,
-    qty: selectedQty,
-    target: phone,
-    price: finalPrice,
-    status: supResult.status,
-    date: new Date(nowTs).toLocaleString("ar-SY")
-  });
-  setBalDB("orders", orders);
-
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-b
+    userName: active
