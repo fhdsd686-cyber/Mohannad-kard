@@ -29,13 +29,35 @@ const MTN_BALANCE_PACKAGES = [
   2500, 3000, 3500, 3600, 4500, 4800, 5000, 5500, 6000, 7200
 ];
 
-// سعر الوحدة الواحدة بالدولار (نفس سعر سيريتيل: 1.92 تقابل ≈ 0.013 $)
 const SYRIATEL_UNIT_PRICE_USD = 0.013 / 1.92;
 const MTN_UNIT_PRICE_USD = SYRIATEL_UNIT_PRICE_USD;
 
+function safeGetDB(key, fallback) {
+  try {
+    if (typeof getDB === "function") {
+      const val = getDB(key, fallback);
+      return val !== undefined && val !== null ? val : fallback;
+    }
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function safeSetDB(key, val) {
+  try {
+    if (typeof setDB === "function") {
+      setDB(key, val);
+      return;
+    }
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch (e) {}
+}
+
 function getAdminWhatsAppNumber() {
-  const s = getDB("site_settings", {});
-  const raw = (s.whatsapp || getDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
+  const s = safeGetDB("site_settings", {});
+  const raw = (s.whatsapp || safeGetDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
   if (!raw) return "963957455972";
   return raw.startsWith("09") ? "963" + raw.slice(1) : raw;
 }
@@ -52,7 +74,7 @@ function isCurrentUserAdmin(u) {
 }
 
 function promptChangeUserWhatsApp() {
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") {
     if (typeof openAuthModal === "function") openAuthModal();
     return;
@@ -63,14 +85,14 @@ function promptChangeUserWhatsApp() {
   const cleanPhone = entered.trim();
   users[0].phone = cleanPhone;
   users[0].whatsapp = cleanPhone;
-  setDB("users", users);
+  safeSetDB("users", users);
 
-  const registry = getDB("cloud_users_registry", {});
+  const registry = safeGetDB("cloud_users_registry", {});
   const regKey = (users[0].email || users[0].name || "").toLowerCase().trim();
   if (registry[regKey]) {
     registry[regKey].phone = cleanPhone;
     registry[regKey].whatsapp = cleanPhone;
-    setDB("cloud_users_registry", registry);
+    safeSetDB("cloud_users_registry", registry);
   }
   updateUserUI();
   alert(cleanPhone ? `✅ تم حفظ رقم الواتساب: ${cleanPhone}` : "تم مسح رقم الواتساب.");
@@ -85,8 +107,8 @@ function generateUUIDv4() {
 }
 
 function detectSupplierAdapter(customUrl = "", customToken = "", forcedType = "") {
-  const savedUrl = (customUrl || getDB("supplier_api_url", "") || `${DEFAULT_SUPPLIER_BASE}/client/api/products`).trim();
-  const savedToken = (customToken || getDB("supplier_api_key", "") || DEFAULT_SUPPLIER_TOKEN).trim();
+  const savedUrl = (customUrl || safeGetDB("supplier_api_url", "") || `${DEFAULT_SUPPLIER_BASE}/client/api/products`).trim();
+  const savedToken = (customToken || safeGetDB("supplier_api_key", "") || DEFAULT_SUPPLIER_TOKEN).trim();
   let baseUrl = DEFAULT_SUPPLIER_BASE;
   try { baseUrl = new URL(savedUrl).origin; } catch (e) {}
   const lower = savedUrl.toLowerCase();
@@ -152,27 +174,24 @@ function getActiveSupplierConfig(product = null) {
   return detectSupplierAdapter();
 }
 
-// ==========================================
-// محرك التنفيذ الفعلي الموحد مع المورد (للرصيد وجميع الخدمات)
-// ==========================================
 async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   const supCfg = getActiveSupplierConfig(product);
   const token = String(
     (supCfg && supCfg.token) ||
-    getDB("supplier_api_key", "") ||
-    getDB("api_key", "") ||
+    safeGetDB("supplier_api_key", "") ||
+    safeGetDB("api_key", "") ||
     ""
   ).trim();
 
   const isMtnPkg = Boolean(product && (product.isMtnBalancePackage || String(product.categoryId || "").includes("mtn")));
   let supId = String(
     (product && (product.supplierId || product.serviceId || product.externalId)) ||
-    (isMtnPkg ? getDB("mtn_supplier_service_id", "") : getDB("syriatel_supplier_service_id", "")) ||
+    (isMtnPkg ? safeGetDB("mtn_supplier_service_id", "") : safeGetDB("syriatel_supplier_service_id", "")) ||
     ""
   ).trim();
 
   if (!supId && product && product.isBalancePackage) {
-    const allProds = getDB("products", []) || [];
+    const allProds = safeGetDB("products", []) || [];
     const matchedSupProd = allProds.find(p => {
       if (!p || p.isBalancePackage || !p.supplierId) return false;
       const nm = String(p.name || "").toLowerCase();
@@ -242,13 +261,10 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   }
 }
 
-// ==========================================
-// مزامنة حالة الطلبات من المورد لتحديثها إلى "مقبول ✓"
-// ==========================================
 async function syncOrdersStatusFromSupplier(ordersList = []) {
   if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
   const supCfg = getActiveSupplierConfig();
-  const token = String((supCfg && supCfg.token) || getDB("supplier_api_key", "") || "").trim();
+  const token = String((supCfg && supCfg.token) || safeGetDB("supplier_api_key", "") || "").trim();
   if (!token || !supCfg || !supCfg.checkUrl || typeof SUPPLIER_WORKER_URL !== "string") {
     return ordersList;
   }
@@ -261,51 +277,58 @@ async function syncOrdersStatusFromSupplier(ordersList = []) {
 
     try {
       const cleanId = supOrdId.replace(/^ID_/i, "");
-      const checkTarget = supCfg.type === "smm_panel"
-        ? `${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`
-        : `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`;
+      const checkUrls = supCfg.type === "smm_panel"
+        ? [`${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`]
+        : [
+            `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`,
+            `${supCfg.checkUrl}?order_id=${encodeURIComponent(cleanId)}`,
+            `${supCfg.checkUrl}?id=${encodeURIComponent(cleanId)}`
+          ];
 
-      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
-      const raw = await res.text();
-      let data = {};
-      try { data = JSON.parse(raw); } catch (e) {}
+      for (const checkTarget of checkUrls) {
+        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
+        const raw = await res.text();
+        let data = {};
+        try { data = JSON.parse(raw); } catch (e) {}
 
-      const rawStatus = String(
-        data?.data?.status ||
-        data?.status ||
-        data?.order_status ||
-        data?.state ||
-        ""
-      ).toLowerCase();
+        const rawStatus = String(
+          data?.data?.status ||
+          data?.data?.order_status ||
+          data?.status ||
+          data?.order_status ||
+          data?.state ||
+          ""
+        ).toLowerCase();
 
-      if (
-        rawStatus.includes("accept") ||
-        rawStatus.includes("complet") ||
-        rawStatus.includes("approv") ||
-        rawStatus.includes("success") ||
-        rawStatus.includes("مقبول") ||
-        rawStatus.includes("مكتمل")
-      ) {
-        changed = true;
-        return { ...ord, status: "مقبول ✓" };
+        if (
+          rawStatus.includes("accept") ||
+          rawStatus.includes("complet") ||
+          rawStatus.includes("approv") ||
+          rawStatus.includes("success") ||
+          rawStatus.includes("مقبول") ||
+          rawStatus.includes("مكتمل")
+        ) {
+          changed = true;
+          return { ...ord, status: "مقبول ✓" };
+        }
       }
     } catch (e) {}
     return ord;
   }));
 
   if (changed) {
-    const allOrders = getDB("orders", []);
+    const allOrders = safeGetDB("orders", []);
     if (Array.isArray(allOrders)) {
       const mapById = new Map(updated.map(u => [String(u.id), u]));
       const merged = allOrders.map(o => mapById.get(String(o.id)) || o);
-      setDB("orders", merged);
+      safeSetDB("orders", merged);
     }
   }
   return updated;
 }
 
 function cleanupExpiredOrders24h() {
-  const orders = getDB("orders", []);
+  const orders = safeGetDB("orders", []);
   if (!Array.isArray(orders) || orders.length === 0) return [];
   const now = Date.now();
   const freshOrders = orders.filter(o => {
@@ -314,7 +337,7 @@ function cleanupExpiredOrders24h() {
     return (now - createdTime) < TWENTY_FOUR_HOURS_MS;
   });
   if (freshOrders.length !== orders.length) {
-    setDB("orders", freshOrders);
+    safeSetDB("orders", freshOrders);
   }
   return freshOrders;
 }
@@ -364,10 +387,10 @@ function isNotificationForUser(notif, user) {
 }
 
 function checkIncomingNotifications() {
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
   if (!currentUser) return;
-  const notifications = getDB("user_notifications", []);
+  const notifications = safeGetDB("user_notifications", []);
   const myUnread = notifications.filter(n => isNotificationForUser(n, currentUser) && !n.read);
   if (lastNotifCount !== -1 && myUnread.length > lastNotifCount) {
     const newest = myUnread[0];
@@ -379,8 +402,8 @@ function checkIncomingNotifications() {
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
-  const globalPercent = Number(getDB("global_profit_percent", 0));
-  const categoryOffers = getDB("category_profit_percents", {});
+  const globalPercent = Number(safeGetDB("global_profit_percent", 0));
+  const categoryOffers = safeGetDB("category_profit_percents", {});
   let appliedPercent = globalPercent;
   if (product.categoryId && categoryOffers[product.categoryId] !== undefined && categoryOffers[product.categoryId] !== "") {
     appliedPercent = Number(categoryOffers[product.categoryId]);
@@ -394,7 +417,7 @@ function calculateProductFinalPrice(product) {
 function toggleDisplayCurrency(e) {
   if (e) e.stopPropagation();
   displayCurrency = (displayCurrency === "USD") ? "SYP" : "USD";
-  setDB("display_currency", displayCurrency);
+  safeSetDB("display_currency", displayCurrency);
   updateUserUI();
   if (typeof onPackageSelectChange === "function") onPackageSelectChange(true);
 }
@@ -405,7 +428,7 @@ function formatStoreAmount(usdAmount) {
 }
 
 function initSavedTheme() {
-  const savedTheme = getDB("site_theme", "dark");
+  const savedTheme = safeGetDB("site_theme", "dark");
   const icon = document.getElementById("theme-icon");
   const label = document.getElementById("theme-status-label");
   const isLight = savedTheme === "light";
@@ -416,7 +439,7 @@ function initSavedTheme() {
 }
 
 function toggleTheme() {
-  setDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
+  safeSetDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
   initSavedTheme();
 }
 
@@ -445,7 +468,7 @@ async function openFeatureModal(type) {
   toggleSidebar(false);
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
 
   if (type === "orders") {
@@ -467,7 +490,7 @@ async function openFeatureModal(type) {
     `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
   } else if (type === "notifications") {
     titleEl.innerText = "الإشعارات";
-    const allNotifs = getDB("user_notifications", []);
+    const allNotifs = safeGetDB("user_notifications", []);
     const myNotifs = currentUser ? allNotifs.filter(n => isNotificationForUser(n, currentUser)) : [];
     bodyEl.innerHTML = myNotifs.length
       ? myNotifs.map(n => `<div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;"><strong style="color:#38bdf8;">${n.title}</strong><p style="font-size:0.82rem;margin-top:4px;">${n.message}</p></div>`).join("")
@@ -488,18 +511,29 @@ function closeFeatureModal() { document.getElementById("feature-modal")?.classLi
 
 function checkMaintenanceGate() {
   const modal = document.getElementById("maintenance-modal");
-  const users = getDB("users", []);
-  if (modal) modal.classList.toggle("hidden", !(getDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
+  const users = safeGetDB("users", []);
+  if (modal) modal.classList.toggle("hidden", !(safeGetDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
 }
 
 function loadSiteSettings() {
   const def = ["https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"];
-  const s = getDB("site_settings", { name: "Mohannad kard", logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80", banners: def, whatsapp: "0957455972" });
+  const s = safeGetDB("site_settings", {
+    name: "Mohannad kard",
+    logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80",
+    banners: def,
+    whatsapp: "0957455972"
+  });
   if (document.getElementById("site-logo") && s.logo) document.getElementById("site-logo").src = s.logo;
   if (document.getElementById("site-title")) document.getElementById("site-title").innerText = s.name || s.siteName || "Mohannad kard";
-  const banners = (s.banners && s.banners.length) ? s.banners : def;
+  const banners = Array.isArray(s.banners) && s.banners.length ? s.banners.filter(Boolean) : def;
   const imgEl = document.getElementById("main-banner-img");
-  if (imgEl) imgEl.src = banners[0];
+  if (imgEl) {
+    const srcToUse = banners[0] || def[0];
+    imgEl.onerror = function () {
+      if (this.src !== def[0]) this.src = def[0];
+    };
+    imgEl.src = srcToUse;
+  }
 
   const waNum = getAdminWhatsAppNumber();
   const drawerWa = document.getElementById("drawer-whatsapp-link");
@@ -509,22 +543,22 @@ function loadSiteSettings() {
 }
 
 function handleBannerClick() {
-  const channelUrl = getDB("whatsapp_channel_link", "") || (getDB("site_settings", {}).whatsappChannel || "");
+  const channelUrl = safeGetDB("whatsapp_channel_link", "") || (safeGetDB("site_settings", {}).whatsappChannel || "");
   if (channelUrl && channelUrl.startsWith("http")) window.open(channelUrl, "_blank");
 }
 
 function promptChangeUserAvatar() {
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   const url = prompt("ضع رابط صورتك الشخصية:");
-  if (url && users[0]) { users[0].avatar = url.trim(); setDB("users", users); updateUserUI(); }
+  if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
 
 function openDepositModal() {
   toggleSidebar(false);
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  let methods = getDB("depositMethods", fallback);
+  let methods = safeGetDB("depositMethods", fallback);
   if (!Array.isArray(methods) || !methods.length) methods = fallback;
   if (methods.length) {
     if (!activeDepositMethod) activeDepositMethod = methods[0];
@@ -539,7 +573,7 @@ function openDepositModal() {
 
 function selectDepositMethod(id) {
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const found = getDB("depositMethods", fallback).find(m => m.id === id);
+  const found = safeGetDB("depositMethods", fallback).find(m => m.id === id);
   if (found) { activeDepositMethod = found; openDepositModal(); }
 }
 
@@ -559,7 +593,7 @@ function onDepositFileChosen(e) {
 
 async function handleDepositSubmit(e) {
   e.preventDefault();
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   const currentUser = users[0] || {};
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
   const sender = document.getElementById("deposit-sender-info").value.trim();
@@ -568,7 +602,7 @@ async function handleDepositSubmit(e) {
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
   const methodName = activeDepositMethod?.name || "شام كاش";
 
-  const reqs = getDB("deposit_requests", []);
+  const reqs = safeGetDB("deposit_requests", []);
   reqs.unshift({
     id: "dep_" + Date.now(),
     userName: currentUser.name || "زائر",
@@ -582,7 +616,7 @@ async function handleDepositSubmit(e) {
     date: new Date().toLocaleString("ar-SY"),
     status: "معلق"
   });
-  setDB("deposit_requests", reqs);
+  safeSetDB("deposit_requests", reqs);
 
   try {
     await fetch(SUPPLIER_WORKER_URL, {
@@ -603,7 +637,7 @@ async function handleDepositSubmit(e) {
 function renderCategories(filterText = "") {
   const container = document.getElementById("categories-container");
   if (!container) return;
-  const cats = getDB("categories", []);
+  const cats = safeGetDB("categories", []);
   const q = (filterText || "").trim().toLowerCase();
   const mainCats = (Array.isArray(cats) ? cats : []).filter(c => c && !c.parentId && c.name && c.name.toLowerCase().includes(q));
   container.innerHTML = "";
@@ -621,7 +655,7 @@ function renderCategories(filterText = "") {
 function filterCategories() { renderCategories(document.getElementById("category-search")?.value.trim() || ""); }
 
 function openCategory(catId, catName, catImage, parentInfo = null) {
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
   currentParentCategory = parentInfo;
   document.getElementById("categories-container")?.classList.add("hidden");
@@ -631,7 +665,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   const container = document.getElementById("products-container");
   const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
-  const allCats = getDB("categories", []);
+  const allCats = safeGetDB("categories", []);
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
     container.className = "categories-app-grid";
@@ -646,9 +680,9 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     lowerName.includes("ام تي ان");
 
   if (isMtnBalCat && container) {
-    const { cat, packages } = ensureMtnBalancePackagesReady(catId, catName);
+    const packages = buildBalancePackageList("mtn", catId || "cat_mtn_balance");
     container.className = "service-order-wrapper";
-    container.innerHTML = buildShamsStyleBalanceHTML(catName || cat.name || "رصيد MTN", catId || cat.id, packages, "mtn");
+    container.innerHTML = buildShamsStyleBalanceHTML(catName || "رصيد MTN", catId || "cat_mtn_balance", packages, "mtn");
     return;
   }
 
@@ -659,13 +693,13 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     lowerName.includes("سيرتيل");
 
   if (isSyriatelBalCat && container) {
-    const { cat, packages } = ensureBalancePackagesReady(catId, catName);
+    const packages = buildBalancePackageList("syriatel", catId || "cat_syriatel_balance");
     container.className = "service-order-wrapper";
-    container.innerHTML = buildShamsStyleBalanceHTML(catName || cat.name || "رصيد Syriatel", catId || cat.id, packages, "syriatel");
+    container.innerHTML = buildShamsStyleBalanceHTML(catName || "رصيد Syriatel", catId || "cat_syriatel_balance", packages, "syriatel");
     return;
   }
 
-  const catProducts = (getDB("products", []) || []).filter(p => p.categoryId === catId);
+  const catProducts = (safeGetDB("products", []) || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
     container.innerHTML = `<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
@@ -701,10 +735,10 @@ function onPackageSelectChange() {
 
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
   const prodId = document.getElementById("srv-package-select")?.value;
-  const allProducts = getDB("products", []) || [];
+  const allProducts = safeGetDB("products", []) || [];
   const product = allProducts.find(p => p.id === prodId);
   if (!product) return;
 
@@ -728,7 +762,7 @@ async function handleServiceOrder(e, catId, catName) {
   }
 
   users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
-  setDB("users", users);
+  safeSetDB("users", users);
 
   const nowTs = Date.now();
   const orders = cleanupExpiredOrders24h();
@@ -746,7 +780,7 @@ async function handleServiceOrder(e, catId, catName) {
     date: new Date(nowTs).toLocaleString("ar-SY"),
     status: supResult.status
   });
-  setDB("orders", orders);
+  safeSetDB("orders", orders);
 
   if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
   updateUserUI();
@@ -762,7 +796,7 @@ function backToCategories() {
 }
 
 function updateUserUI() {
-  const users = getDB("users", []);
+  const users = safeGetDB("users", []);
   const user = (Array.isArray(users) && users[0] && users[0].name !== "زائر")
     ? users[0]
     : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" };
@@ -796,31 +830,14 @@ function toggleSidebar(force) {
 // بطاقتا رصيد سيريتيل (43 باقة) و رصيد MTN (51 باقة) + حساب نسبة الربح
 // ==========================================
 
-function getBalDB(key, fallback = null) {
-  try {
-    if (typeof getDB === "function") return getDB(key, fallback);
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch (e) {
-    return fallback;
-  }
-}
-
-function setBalDB(key, value) {
-  try {
-    if (typeof setDB === "function") return setDB(key, value);
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch (e) {}
-}
-
 function getBalProfitPrice(pkg) {
   if (!pkg) return 0;
   if (typeof calculateProductFinalPrice === "function") {
     return Number(calculateProductFinalPrice(pkg) || 0);
   }
   const base = Number(pkg.supplierPriceUSD !== undefined ? pkg.supplierPriceUSD : (pkg.priceUSD || 0));
-  let pct = parseFloat(getBalDB("global_profit_percent", 0)) || 0;
-  const catOffers = getBalDB("category_profit_percents", {}) || {};
+  let pct = parseFloat(safeGetDB("global_profit_percent", 0)) || 0;
+  const catOffers = safeGetDB("category_profit_percents", {}) || {};
   if (pkg.categoryId && catOffers[pkg.categoryId] !== undefined && catOffers[pkg.categoryId] !== "") {
     const cPct = parseFloat(catOffers[pkg.categoryId]);
     if (!isNaN(cPct)) pct = cPct;
@@ -829,7 +846,7 @@ function getBalProfitPrice(pkg) {
 }
 
 function getBalRateSYP() {
-  const methods = getBalDB("depositMethods", []);
+  const methods = safeGetDB("depositMethods", []);
   if (Array.isArray(methods)) {
     const m = methods.find(item => item && Number(item.rate) > 0);
     if (m) return Number(m.rate);
@@ -837,111 +854,33 @@ function getBalRateSYP() {
   return STORE_EXCHANGE_RATE || 155;
 }
 
-function ensureBalancePackagesReady(forcedCatId = "", forcedCatName = "") {
-  const cats = getBalDB("categories", []);
-  const catsArr = Array.isArray(cats) ? cats : [];
-  let balCat = forcedCatId
-    ? catsArr.find(c => c && c.id === forcedCatId)
-    : catsArr.find(
-        c => c && (
-          c.id === "cat_syriatel_balance" ||
-          String(c.name || "").toLowerCase().includes("syriatel") ||
-          String(c.name || "").includes("سيريتيل") ||
-          String(c.name || "").includes("سيرتيل")
-        )
-      );
-
-  if (!balCat) {
-    balCat = {
-      id: forcedCatId || "cat_syriatel_balance",
-      name: forcedCatName || "رصيد Syriatel",
-      parentId: null,
-      isBalanceSection: true
-    };
-    catsArr.unshift(balCat);
-    setBalDB("categories", catsArr);
-  }
-
-  const prods = getBalDB("products", []);
-  const prodsArr = Array.isArray(prods) ? prods : [];
+function buildBalancePackageList(provider = "syriatel", catId = "cat_syriatel_balance") {
+  const isMtn = provider === "mtn";
+  const list = isMtn ? MTN_BALANCE_PACKAGES : SYRIATEL_BALANCE_PACKAGES;
+  const unitPrice = isMtn ? MTN_UNIT_PRICE_USD : SYRIATEL_UNIT_PRICE_USD;
+  const prefix = isMtn ? "mtn_pkg" : "syr_pkg";
+  const existingProds = safeGetDB("products", []) || [];
   const existingMap = new Map(
-    prodsArr
-      .filter(p => p && p.categoryId === balCat.id && p.isBalancePackage && !p.isMtnBalancePackage)
+    existingProds
+      .filter(p => p && p.categoryId === catId && p.isBalancePackage)
       .map(p => [String(p.packageValue), p])
   );
-  const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isBalancePackage && !p.isMtnBalancePackage));
 
-  const generated = SYRIATEL_BALANCE_PACKAGES.map((val, idx) => {
+  return list.map((val, idx) => {
     const prevPkg = existingMap.get(String(val));
-    const realPriceUSD = Number((val * SYRIATEL_UNIT_PRICE_USD).toFixed(5));
+    const realPriceUSD = Number((val * unitPrice).toFixed(5));
     return {
-      id: `syr_pkg_${idx + 1}_${val}`,
-      categoryId: balCat.id,
+      id: `${prefix}_${idx + 1}_${val}`,
+      categoryId: catId,
       name: `باقة ${val}`,
       packageValue: val,
       supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
       supplierPriceUSD: realPriceUSD,
       priceUSD: realPriceUSD,
       isBalancePackage: true,
-      isMtnBalancePackage: false
+      isMtnBalancePackage: isMtn
     };
   });
-
-  setBalDB("products", [...generated, ...updatedProds]);
-  return { cat: balCat, packages: generated };
-}
-
-function ensureMtnBalancePackagesReady(forcedCatId = "", forcedCatName = "") {
-  const cats = getBalDB("categories", []);
-  const catsArr = Array.isArray(cats) ? cats : [];
-  let balCat = forcedCatId
-    ? catsArr.find(c => c && c.id === forcedCatId)
-    : catsArr.find(
-        c => c && (
-          c.id === "cat_mtn_balance" ||
-          String(c.name || "").toLowerCase().includes("mtn") ||
-          String(c.name || "").includes("ام تي ان")
-        )
-      );
-
-  if (!balCat) {
-    balCat = {
-      id: forcedCatId || "cat_mtn_balance",
-      name: forcedCatName || "رصيد MTN",
-      parentId: null,
-      isBalanceSection: true
-    };
-    catsArr.unshift(balCat);
-    setBalDB("categories", catsArr);
-  }
-
-  const prods = getBalDB("products", []);
-  const prodsArr = Array.isArray(prods) ? prods : [];
-  const existingMap = new Map(
-    prodsArr
-      .filter(p => p && p.categoryId === balCat.id && p.isMtnBalancePackage)
-      .map(p => [String(p.packageValue), p])
-  );
-  const updatedProds = prodsArr.filter(p => !(p && p.categoryId === balCat.id && p.isMtnBalancePackage));
-
-  const generated = MTN_BALANCE_PACKAGES.map((val, idx) => {
-    const prevPkg = existingMap.get(String(val));
-    const realPriceUSD = Number((val * MTN_UNIT_PRICE_USD).toFixed(5));
-    return {
-      id: `mtn_pkg_${idx + 1}_${val}`,
-      categoryId: balCat.id,
-      name: `باقة ${val}`,
-      packageValue: val,
-      supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
-      supplierPriceUSD: realPriceUSD,
-      priceUSD: realPriceUSD,
-      isBalancePackage: true,
-      isMtnBalancePackage: true
-    };
-  });
-
-  setBalDB("products", [...generated, ...updatedProds]);
-  return { cat: balCat, packages: generated };
 }
 
 function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syriatel") {
@@ -950,7 +889,7 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syria
     const usd = getBalProfitPrice(pkg);
     const syp = (usd * rate).toFixed(3);
     const label = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
-    return `<option value="${pkg.id}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
+    return `<option value="${pkg.id}" data-val="${label}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
   }).join("");
 
   const firstUsd = packages[0] ? getBalProfitPrice(packages[0]) : 0;
@@ -960,7 +899,7 @@ function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syria
   const notePrefixes = isMtn ? `أرقام MTN تبدأ بـ 094، 095، 096.` : `أرقام سيريتيل تبدأ بـ 094، 095، 096.`;
 
   return `
-    <div id="mohannad-shams-balance-box" style="max-width:440px;margin:12px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
+    <div id="mohannad-shams-balance-box" data-provider="${provider}" data-cat-id="${catId}" style="max-width:440px;margin:12px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
         <div style="background:linear-gradient(135deg,#0284c7,#0369a1);border:1px solid rgba(56,189,248,0.55);border-radius:14px;padding:8px 12px;min-width:116px;">
           <div id="msh-bal-usd" style="font-size:0.95rem;font-weight:800;color:#fff;" dir="ltr">$ ${firstUsd.toFixed(3)}</div>
@@ -1023,9 +962,33 @@ function onShamsBalanceCancel() {
 }
 
 async function onShamsBalanceBuy(catId) {
+  const box = document.getElementById("mohannad-shams-balance-box");
+  const provider = box?.getAttribute("data-provider") || "syriatel";
+  const isMtn = provider === "mtn";
+  const resolvedCatId = catId || box?.getAttribute("data-cat-id") || (isMtn ? "cat_mtn_balance" : "cat_syriatel_balance");
+
   const phone = (document.getElementById("msh-bal-phone")?.value || "").trim();
-  const prodId = document.getElementById("msh-bal-select")?.value;
-  const pkg = (getBalDB("products", []) || []).find(p => p && p.id === prodId);
+  const sel = document.getElementById("msh-bal-select");
+  const prodId = sel?.value;
+  const optVal = sel?.options?.[sel.selectedIndex]?.getAttribute("data-val");
+
+  const pkgs = buildBalancePackageList(provider, resolvedCatId);
+  let pkg = pkgs.find(p => p.id === prodId) || (safeGetDB("products", []) || []).find(p => p && p.id === prodId);
+
+  if (!pkg && optVal) {
+    const numVal = Number(optVal);
+    pkg = {
+      id: prodId || `${provider}_pkg_${numVal}`,
+      categoryId: resolvedCatId,
+      name: `باقة ${numVal}`,
+      packageValue: numVal,
+      supplierPriceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
+      priceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
+      isBalancePackage: true,
+      isMtnBalancePackage: isMtn
+    };
+  }
+
   if (!phone) {
     alert("⚠️ يرجى إدخال الرقم بدون النداء.");
     return;
@@ -1033,8 +996,8 @@ async function onShamsBalanceBuy(catId) {
   if (!pkg) return;
 
   const finalPrice = getBalProfitPrice(pkg);
-  const selectedQty = Number(pkg.packageValue || 1);
-  const users = getBalDB("users", []);
+  const selectedQty = Number(pkg.packageValue || optVal || 1);
+  const users = safeGetDB("users", []);
   const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
   if (!activeUser || !activeUser.name || activeUser.name === "زائر") {
     if (typeof openAuthModal === "function") openAuthModal(false);
@@ -1061,9 +1024,9 @@ async function onShamsBalanceBuy(catId) {
   const nextBal = Number((curBal - finalPrice).toFixed(3));
   activeUser.balanceUSD = nextBal;
   activeUser.balance = nextBal;
-  setBalDB("users", [activeUser]);
+  safeSetDB("users", [activeUser]);
 
-  const regObj = getBalDB("cloud_users_registry", {}) || {};
+  const regObj = safeGetDB("cloud_users_registry", {}) || {};
   Object.keys(regObj).forEach(k => {
     const u = regObj[k];
     if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
@@ -1071,25 +1034,27 @@ async function onShamsBalanceBuy(catId) {
       u.balance = nextBal;
     }
   });
-  setBalDB("cloud_users_registry", regObj);
+  safeSetDB("cloud_users_registry", regObj);
 
   const nowTs = Date.now();
-  const orders = getBalDB("orders", []) || [];
+  const orders = safeGetDB("orders", []) || [];
   orders.unshift({
     id: "ord_" + nowTs,
     timestamp: nowTs,
     userName: activeUser.name,
     userEmail: activeUser.email || "",
     supplierOrderId: supResult.supplierOrderId,
-    categoryName: pkg.isMtnBalancePackage ? "رصيد MTN" : "رصيد Syriatel",
-    packageName: `${pkg.name} - ${phone}`,
+    categoryName: isMtn ? "رصيد MTN" : "رصيد Syriatel",
+    packageName: `باقة ${selectedQty} - ${phone}`,
     qty: selectedQty,
     target: phone,
     price: finalPrice,
     status: supResult.status,
     date: new Date(nowTs).toLocaleString("ar-SY")
   });
-  setBalDB("orders", orders);
+  safeSetDB("orders", orders);
 
   if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-b
+  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
+}
