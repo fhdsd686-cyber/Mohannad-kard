@@ -261,6 +261,9 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   }
 }
 
+// ==========================================
+// دالة تحديث حالة الطلب في السجل عند فحص الطلب من المورد
+// ==========================================
 async function syncOrdersStatusFromSupplier(ordersList = []) {
   if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
   const supCfg = getActiveSupplierConfig();
