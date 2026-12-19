@@ -261,11 +261,42 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   }
 }
 
+function extractAcceptedStatusFromPayload(payload) {
+  if (!payload || typeof payload !== "object") return false;
+  const candidates = [
+    payload?.data?.status,
+    payload?.data?.order_status,
+    payload?.data?.state,
+    payload?.status,
+    payload?.order_status,
+    payload?.state,
+    payload?.result?.status
+  ];
+
+  for (const val of candidates) {
+    if (val === undefined || val === null) continue;
+    const s = String(val).toLowerCase().trim();
+    if (
+      s.includes("accept") ||
+      s.includes("complet") ||
+      s.includes("approv") ||
+      s.includes("success") ||
+      s.includes("done") ||
+      s.includes("مقبول") ||
+      s.includes("مكتمل") ||
+      s.includes("تم")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function syncOrdersStatusFromSupplier(ordersList = []) {
   if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
   const supCfg = getActiveSupplierConfig();
   const token = String((supCfg && supCfg.token) || safeGetDB("supplier_api_key", "") || "").trim();
-  if (!token || !supCfg || !supCfg.checkUrl || typeof SUPPLIER_WORKER_URL !== "string") {
+  if (!token || !supCfg || typeof SUPPLIER_WORKER_URL !== "string") {
     return ordersList;
   }
 
@@ -277,13 +308,22 @@ async function syncOrdersStatusFromSupplier(ordersList = []) {
 
     try {
       const cleanId = supOrdId.replace(/^ID_/i, "");
-      const checkUrls = supCfg.type === "smm_panel"
-        ? [`${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`]
-        : [
-            `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`,
-            `${supCfg.checkUrl}?order_id=${encodeURIComponent(cleanId)}`,
-            `${supCfg.checkUrl}?id=${encodeURIComponent(cleanId)}`
-          ];
+      const idVariants = Array.from(new Set([supOrdId, cleanId].filter(Boolean)));
+      const checkBase = supCfg.checkUrl || `${DEFAULT_SUPPLIER_BASE}/client/api/check`;
+      const baseOrigin = supCfg.baseUrl || DEFAULT_SUPPLIER_BASE;
+
+      const checkUrls = [];
+      for (const idVar of idVariants) {
+        if (supCfg.type === "smm_panel") {
+          checkUrls.push(`${checkBase}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(idVar)}`);
+        } else {
+          checkUrls.push(`${checkBase}/${encodeURIComponent(idVar)}`);
+          checkUrls.push(`${checkBase}?order_id=${encodeURIComponent(idVar)}`);
+          checkUrls.push(`${checkBase}?id=${encodeURIComponent(idVar)}`);
+          checkUrls.push(`${baseOrigin}/client/api/order/${encodeURIComponent(idVar)}`);
+          checkUrls.push(`${baseOrigin}/client/api/orders/${encodeURIComponent(idVar)}`);
+        }
+      }
 
       for (const checkTarget of checkUrls) {
         const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
@@ -291,23 +331,7 @@ async function syncOrdersStatusFromSupplier(ordersList = []) {
         let data = {};
         try { data = JSON.parse(raw); } catch (e) {}
 
-        const rawStatus = String(
-          data?.data?.status ||
-          data?.data?.order_status ||
-          data?.status ||
-          data?.order_status ||
-          data?.state ||
-          ""
-        ).toLowerCase();
-
-        if (
-          rawStatus.includes("accept") ||
-          rawStatus.includes("complet") ||
-          rawStatus.includes("approv") ||
-          rawStatus.includes("success") ||
-          rawStatus.includes("مقبول") ||
-          rawStatus.includes("مكتمل")
-        ) {
+        if (res.ok && extractAcceptedStatusFromPayload(data)) {
           changed = true;
           return { ...ord, status: "مقبول ✓" };
         }
@@ -443,9 +467,32 @@ function toggleTheme() {
   initSavedTheme();
 }
 
-function showOrderDetailsModal(orderId) {
-  const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
+function renderOrdersModalContent(bodyEl, stats, orders) {
+  if (!bodyEl) return;
+  bodyEl.innerHTML = `
+    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
+      <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
+      <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
+    </div>
+  ` + (orders.length ? orders.map(o => `
+    <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
+      <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
+      <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
+      <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
+    </div>
+  `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+}
+
+async function showOrderDetailsModal(orderId) {
+  let ordersAll = cleanupExpiredOrders24h();
+  let order = ordersAll.find(o => String(o.id) === String(orderId));
   if (!order) return;
+
+  const synced = await syncOrdersStatusFromSupplier([order]);
+  if (synced && synced[0]) {
+    order = synced[0];
+  }
+
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
   const createdMs = Number(order.timestamp || Date.now());
@@ -475,19 +522,15 @@ async function openFeatureModal(type) {
     titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
     const stats = getUserDailyOrdersStats(currentUser);
     let orders = stats.userOrders;
-    orders = await syncOrdersStatusFromSupplier(orders);
-    bodyEl.innerHTML = `
-      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
-        <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
-        <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
-      </div>
-    ` + (orders.length ? orders.map(o => `
-      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
-        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
-        <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
-        <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
-      </div>
-    `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+    renderOrdersModalContent(bodyEl, stats, orders);
+    modal.classList.remove("hidden");
+
+    const syncedOrders = await syncOrdersStatusFromSupplier(orders);
+    const hasStatusChange = syncedOrders.some((o, i) => o.status !== orders[i]?.status);
+    if (hasStatusChange) {
+      renderOrdersModalContent(bodyEl, stats, syncedOrders);
+    }
+    return;
   } else if (type === "notifications") {
     titleEl.innerText = "الإشعارات";
     const allNotifs = safeGetDB("user_notifications", []);
@@ -1049,12 +1092,4 @@ async function onShamsBalanceBuy(catId) {
     qty: selectedQty,
     target: phone,
     price: finalPrice,
-    status: supResult.status,
-    date: new Date(nowTs).toLocaleString("ar-SY")
-  });
-  safeSetDB("orders", orders);
-
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
+    status: s
