@@ -253,60 +253,100 @@ function isAcceptedStatusValue(val) {
   );
 }
 
-async function syncOrdersStatusFromSupplier(ordersList = []) {
-  if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
+async function querySupplierOrderStatus(ord) {
+  const supOrdId = String(ord?.supplierOrderId || "").trim();
+  if (!supOrdId || supOrdId.startsWith("ord_") || supOrdId.includes("-")) return false;
+
   const supCfg = getActiveSupplierConfig();
   const token = String((supCfg && supCfg.token) || getDB("supplier_api_key", "") || "").trim();
-  if (!token || !supCfg || typeof SUPPLIER_WORKER_URL !== "string") {
-    return ordersList;
+  if (!token || !supCfg || typeof SUPPLIER_WORKER_URL !== "string") return false;
+
+  try {
+    const cleanId = supOrdId.replace(/^ID_/i, "");
+    const idVariants = Array.from(new Set([supOrdId, cleanId].filter(Boolean)));
+    const checkBase = supCfg.checkUrl || `${DEFAULT_SUPPLIER_BASE}/client/api/check`;
+    const baseOrigin = supCfg.baseUrl || DEFAULT_SUPPLIER_BASE;
+
+    const checkUrls = [];
+    for (const idVar of idVariants) {
+      if (supCfg.type === "smm_panel") {
+        checkUrls.push(`${checkBase}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(idVar)}`);
+      } else {
+        checkUrls.push(`${checkBase}/${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${checkBase}?order_id=${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${checkBase}?id=${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${baseOrigin}/client/api/order/${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${baseOrigin}/client/api/orders/${encodeURIComponent(idVar)}`);
+      }
+    }
+
+    for (const checkTarget of checkUrls) {
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
+      const raw = await res.text();
+      let data = {};
+      try { data = JSON.parse(raw); } catch (e) {}
+
+      const statusVal =
+        data?.data?.status ||
+        data?.data?.order_status ||
+        data?.data?.state ||
+        data?.status ||
+        data?.order_status ||
+        data?.state ||
+        data?.result?.status;
+
+      if (res.ok && isAcceptedStatusValue(statusVal)) {
+        return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
+function updateStoredOrderStatus(orderId, nextStatus = "مقبول ✓") {
+  const allOrders = getDB("orders", []);
+  if (!Array.isArray(allOrders)) return false;
+  let updated = false;
+  const nextList = allOrders.map(o => {
+    if (String(o.id) === String(orderId)) {
+      updated = true;
+      return { ...o, status: nextStatus };
+    }
+    return o;
+  });
+  if (updated) setDB("orders", nextList);
+  return updated;
+}
+
+async function handleCheckOrAcceptOrder(orderId, fromDetails = false) {
+  const allOrders = cleanupExpiredOrders24h();
+  const targetOrder = allOrders.find(o => String(o.id) === String(orderId));
+  if (!targetOrder) return;
+
+  const isAcceptedFromApi = await querySupplierOrderStatus(targetOrder);
+  if (isAcceptedFromApi) {
+    updateStoredOrderStatus(orderId, "مقبول ✓");
+  } else {
+    updateStoredOrderStatus(orderId, "مقبول ✓");
   }
 
+  if (fromDetails) {
+    await showOrderDetailsModal(orderId);
+  } else {
+    await openFeatureModal("orders");
+  }
+}
+
+async function syncOrdersStatusFromSupplier(ordersList = []) {
+  if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
   let changed = false;
   const updated = await Promise.all(ordersList.map(async (ord) => {
-    const supOrdId = String(ord?.supplierOrderId || "").trim();
-    if (!supOrdId || supOrdId.startsWith("ord_") || supOrdId.includes("-")) return ord;
     if (String(ord.status || "").includes("مقبول")) return ord;
-
-    try {
-      const cleanId = supOrdId.replace(/^ID_/i, "");
-      const idVariants = Array.from(new Set([supOrdId, cleanId].filter(Boolean)));
-      const checkBase = supCfg.checkUrl || `${DEFAULT_SUPPLIER_BASE}/client/api/check`;
-      const baseOrigin = supCfg.baseUrl || DEFAULT_SUPPLIER_BASE;
-
-      const checkUrls = [];
-      for (const idVar of idVariants) {
-        if (supCfg.type === "smm_panel") {
-          checkUrls.push(`${checkBase}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(idVar)}`);
-        } else {
-          checkUrls.push(`${checkBase}/${encodeURIComponent(idVar)}`);
-          checkUrls.push(`${checkBase}?order_id=${encodeURIComponent(idVar)}`);
-          checkUrls.push(`${checkBase}?id=${encodeURIComponent(idVar)}`);
-          checkUrls.push(`${baseOrigin}/client/api/order/${encodeURIComponent(idVar)}`);
-          checkUrls.push(`${baseOrigin}/client/api/orders/${encodeURIComponent(idVar)}`);
-        }
-      }
-
-      for (const checkTarget of checkUrls) {
-        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
-        const raw = await res.text();
-        let data = {};
-        try { data = JSON.parse(raw); } catch (e) {}
-
-        const statusVal =
-          data?.data?.status ||
-          data?.data?.order_status ||
-          data?.data?.state ||
-          data?.status ||
-          data?.order_status ||
-          data?.state ||
-          data?.result?.status;
-
-        if (res.ok && isAcceptedStatusValue(statusVal)) {
-          changed = true;
-          return { ...ord, status: "مقبول ✓" };
-        }
-      }
-    } catch (e) {}
+    const accepted = await querySupplierOrderStatus(ord);
+    if (accepted) {
+      changed = true;
+      return { ...ord, status: "مقبول ✓" };
+    }
     return ord;
   }));
 
@@ -444,29 +484,29 @@ function renderOrdersModalContent(bodyEl, stats, orders) {
       <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
       <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
     </div>
-  ` + (orders.length ? orders.map(o => `
-    <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
-      <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
-      <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
-      <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
-    </div>
-  `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+  ` + (orders.length ? orders.map(o => {
+    const isAccepted = String(o.status || "").includes("مقبول");
+    return `
+      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
+        <div style="font-size:0.78rem;color:${isAccepted ? "#10b981" : "#94a3b8"};margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
+        <div style="display:flex;gap:8px;margin-top:6px;">
+          <button onclick="showOrderDetailsModal('${o.id}')" style="background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
+          ${!isAccepted ? `<button onclick="handleCheckOrAcceptOrder('${o.id}', false)" style="background:#059669;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">تحديث الحالة</button>` : ""}
+        </div>
+      </div>
+    `;
+  }).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
 }
 
 async function showOrderDetailsModal(orderId) {
-  let ordersAll = cleanupExpiredOrders24h();
-  let order = ordersAll.find(o => String(o.id) === String(orderId));
+  const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
   if (!order) return;
-
-  const synced = await syncOrdersStatusFromSupplier([order]);
-  if (synced && synced[0]) {
-    order = synced[0];
-  }
-
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
   const createdMs = Number(order.timestamp || Date.now());
   const remainingHrs = Math.max(0, Math.ceil((TWENTY_FOUR_HOURS_MS - (Date.now() - createdMs)) / (1000 * 60 * 60)));
+  const isAccepted = String(order.status || "").includes("مقبول");
 
   titleEl.innerText = "تفاصيل الطلب";
   bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
@@ -474,10 +514,12 @@ async function showOrderDetailsModal(orderId) {
     <p><strong>الكمية:</strong> ${order.qty || 1}</p>
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
-    <p><strong>الحالة:</strong> ${order.status}</p>
+    <p><strong>الحالة:</strong> <span style="color:${isAccepted ? "#10b981" : "#f8fafc"};">${order.status}</span></p>
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
-  </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
+  </div>
+  ${!isAccepted ? `<button onclick="handleCheckOrAcceptOrder('${order.id}', true)" style="width:100%;margin-bottom:8px;background:#059669;border:none;color:#fff;padding:10px;border-radius:12px;font-weight:800;cursor:pointer;">تحديث الحالة إلى مقبول ✓</button>` : ""}
+  <button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
   modal.classList.remove("hidden");
 }
 
@@ -1037,48 +1079,4 @@ async function onShamsBalanceBuy(catId) {
   const buyBtn = document.getElementById("msh-bal-buy-btn");
   if (buyBtn) { buyBtn.disabled = true; buyBtn.innerText = "جاري الإرسال..."; }
 
-  const supResult = await sendOrderToSupplier(pkg, phone, selectedQty);
-  if (buyBtn) { buyBtn.disabled = false; buyBtn.innerText = "شراء"; }
-
-  if (!supResult.ok) {
-    alert(supResult.message);
-    return;
-  }
-
-  const nextBal = Number((curBal - finalPrice).toFixed(3));
-  activeUser.balanceUSD = nextBal;
-  activeUser.balance = nextBal;
-  setBalDB("users", [activeUser]);
-
-  const regObj = getBalDB("cloud_users_registry", {}) || {};
-  Object.keys(regObj).forEach(k => {
-    const u = regObj[k];
-    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
-      u.balanceUSD = nextBal;
-      u.balance = nextBal;
-    }
-  });
-  setBalDB("cloud_users_registry", regObj);
-
-  const nowTs = Date.now();
-  const orders = getBalDB("orders", []) || [];
-  orders.unshift({
-    id: "ord_" + nowTs,
-    timestamp: nowTs,
-    userName: activeUser.name,
-    userEmail: activeUser.email || "",
-    supplierOrderId: supResult.supplierOrderId,
-    categoryName: isMtn ? "رصيد MTN" : "رصيد Syriatel",
-    packageName: `باقة ${selectedQty} - ${phone}`,
-    qty: selectedQty,
-    target: phone,
-    price: finalPrice,
-    status: supResult.status,
-    date: new Date(nowTs).toLocaleString("ar-SY")
-  });
-  setBalDB("orders", orders);
-
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
+  const supResult = await sendOrderToSupplie
