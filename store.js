@@ -1351,3 +1351,48 @@ async function onShamsBalanceBuy(catId) {
   if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
   alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
 }
+function refreshAdminUsersView() {
+  const fnNames = ["renderUsersAdmin", "loadUsersAdmin", "renderAdminUsers", "displayUsersList", "openUsersTab"];
+  for (const fn of fnNames) {
+    if (typeof window[fn] === "function") {
+      try {
+        window[fn]();
+        return true;
+      } catch (e) {}
+    }
+  }
+  return false;
+}
+
+function adminHandleBanUser(identifier) {
+  if (!identifier) return;
+  if (!confirm(`هل أنت متأكد من حظر المستخدم (${identifier}) من الموقع؟`)) return;
+  const ok = typeof banStoreUser === "function" ? banStoreUser(identifier) : false;
+  if (ok) {
+    refreshAdminUsersView();
+    alert("⛔ تم حظر المستخدم من استخدام المتجر.");
+  }
+}
+
+function adminHandleDeleteUser(identifier) {
+  if (!identifier) return;
+  if (!confirm(`هل أنت متأكد من حذف حساب المستخدم (${identifier}) نهائياً من الموقع؟`)) return;
+  const ok = typeof deleteStoreUserFromSite === "function" ? deleteStoreUserFromSite(identifier) : false;
+  if (ok) {
+    refreshAdminUsersView();
+    alert("🗑️ تم حذف المستخدم من الموقع.");
+  }
+}
+
+function buildUserBanAndDeleteButtonsHTML(user) {
+  const idVal = String((user && (user.email || user.id || user.name)) || "").replace(/'/g, "\\'");
+  const banned = typeof isUserBanned === "function" ? isUserBanned(user) : false;
+  return `
+    <button type="button" onclick="adminHandleBanUser('${idVal}')" style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
+      ${banned ? "محظور ✓" : "حظر"}
+    </button>
+    <button type="button" onclick="adminHandleDeleteUser('${idVal}')" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
+      حذف
+    </button>
+  `;
+}
