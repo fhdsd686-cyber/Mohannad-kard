@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1: الأقسام + الإيداع + الطلبات + محرك ربط API + الحساب الجديد والحظر والحذف) ---
+// --- store.js (الجزء 1: الأقسام + الإيداع + الطلبات + محرك ربط API + مزامنة الحسابات والحظر والحذف) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -209,8 +209,6 @@ async function syncUsersFromWorker() {
     let data = {};
     try { data = JSON.parse(txt); } catch (e) {}
     const remoteUsers = Array.isArray(data?.users) ? data.users : (Array.isArray(data?.data?.users) ? data.data.users : []);
-    if (!remoteUsers.length) return safeGetDB("all_users", []) || [];
-
     const localUsers = safeGetDB("all_users", []) || [];
     const mergedMap = new Map();
 
@@ -317,6 +315,52 @@ function deleteStoreUserFromSite(identifier) {
 
   notifyWorkerAccountEvent("delete_user", { identifier: target });
   return true;
+}
+
+function refreshAdminUsersView() {
+  const fnNames = ["renderUsersAdmin", "loadUsersAdmin", "renderAdminUsers", "displayUsersList", "openUsersTab"];
+  for (const fn of fnNames) {
+    if (typeof window[fn] === "function") {
+      try {
+        window[fn]();
+        return true;
+      } catch (e) {}
+    }
+  }
+  return false;
+}
+
+function adminHandleBanUser(identifier) {
+  if (!identifier) return;
+  if (!confirm(`هل أنت متأكد من حظر المستخدم (${identifier}) من الموقع؟`)) return;
+  const ok = banStoreUser(identifier);
+  if (ok) {
+    refreshAdminUsersView();
+    alert("⛔ تم حظر المستخدم من استخدام المتجر.");
+  }
+}
+
+function adminHandleDeleteUser(identifier) {
+  if (!identifier) return;
+  if (!confirm(`هل أنت متأكد من حذف حساب المستخدم (${identifier}) نهائياً من الموقع؟`)) return;
+  const ok = deleteStoreUserFromSite(identifier);
+  if (ok) {
+    refreshAdminUsersView();
+    alert("🗑️ تم حذف المستخدم من الموقع.");
+  }
+}
+
+function buildUserBanAndDeleteButtonsHTML(user) {
+  const idVal = String((user && (user.email || user.id || user.name)) || "").replace(/'/g, "\\'");
+  const banned = isUserBanned(user);
+  return `
+    <button type="button" onclick="adminHandleBanUser('${idVal}')" style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
+      ${banned ? "محظور ✓" : "حظر"}
+    </button>
+    <button type="button" onclick="adminHandleDeleteUser('${idVal}')" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
+      حذف
+    </button>
+  `;
 }
 
 function getEffectiveSiteSettings() {
@@ -732,6 +776,7 @@ function toggleTheme() {
   safeSetDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
   initSavedTheme();
 }
+
 function showOrderDetailsModal(orderId) {
   const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
   if (!order) return;
@@ -1108,291 +1153,4 @@ function updateUserUI() {
 
 function showStore() { currentParentCategory = null; backToCategories(); toggleSidebar(false); }
 function toggleSidebar(force) {
-  const drawer = document.getElementById("sidebar-drawer"), backdrop = document.getElementById("drawer-backdrop");
-  if (!drawer || !backdrop) return;
-  const isOpen = (typeof force === "boolean") ? !force : drawer.classList.contains("open");
-  drawer.classList.toggle("open", !isOpen);
-  backdrop.classList.toggle("hidden", isOpen);
-}
-
-// ==========================================
-// بطاقتا رصيد سيريتيل (43 باقة) و رصيد MTN (51 باقة) + حساب نسبة الربح
-// ==========================================
-
-function getBalProfitPrice(pkg) {
-  if (!pkg) return 0;
-  if (typeof calculateProductFinalPrice === "function") {
-    return Number(calculateProductFinalPrice(pkg) || 0);
-  }
-  const base = Number(pkg.supplierPriceUSD !== undefined ? pkg.supplierPriceUSD : (pkg.priceUSD || 0));
-  let pct = parseFloat(safeGetDB("global_profit_percent", 0)) || 0;
-  const catOffers = safeGetDB("category_profit_percents", {}) || {};
-  if (pkg.categoryId && catOffers[pkg.categoryId] !== undefined && catOffers[pkg.categoryId] !== "") {
-    const cPct = parseFloat(catOffers[pkg.categoryId]);
-    if (!isNaN(cPct)) pct = cPct;
-  }
-  return Number((base + base * (pct / 100)).toFixed(4));
-}
-
-function getBalRateSYP() {
-  const methods = safeGetDB("depositMethods", []);
-  if (Array.isArray(methods)) {
-    const m = methods.find(item => item && Number(item.rate) > 0);
-    if (m) return Number(m.rate);
-  }
-  return STORE_EXCHANGE_RATE || 155;
-}
-
-function buildBalancePackageList(provider = "syriatel", catId = "cat_syriatel_balance") {
-  const isMtn = provider === "mtn";
-  const list = isMtn ? MTN_BALANCE_PACKAGES : SYRIATEL_BALANCE_PACKAGES;
-  const unitPrice = isMtn ? MTN_UNIT_PRICE_USD : SYRIATEL_UNIT_PRICE_USD;
-  const prefix = isMtn ? "mtn_pkg" : "syr_pkg";
-  const existingProds = safeGetDB("products", []) || [];
-  const existingMap = new Map(
-    existingProds
-      .filter(p => p && p.categoryId === catId && p.isBalancePackage)
-      .map(p => [String(p.packageValue), p])
-  );
-
-  return list.map((val, idx) => {
-    const prevPkg = existingMap.get(String(val));
-    const realPriceUSD = Number((val * unitPrice).toFixed(5));
-    return {
-      id: `${prefix}_${idx + 1}_${val}`,
-      categoryId: catId,
-      name: `باقة ${val}`,
-      packageValue: val,
-      supplierId: prevPkg?.supplierId || prevPkg?.serviceId || "",
-      supplierPriceUSD: realPriceUSD,
-      priceUSD: realPriceUSD,
-      isBalancePackage: true,
-      isMtnBalancePackage: isMtn
-    };
-  });
-}
-
-function buildShamsStyleBalanceHTML(catTitle, catId, packages, provider = "syriatel") {
-  const rate = getBalRateSYP();
-  const optionsHtml = packages.map((pkg, idx) => {
-    const usd = getBalProfitPrice(pkg);
-    const syp = (usd * rate).toFixed(3);
-    const label = pkg.packageValue !== undefined ? pkg.packageValue : pkg.name;
-    return `<option value="${pkg.id}" data-val="${label}" data-usd="${usd}" data-syp="${syp}" ${idx === 0 ? "selected" : ""}>الكمية ${label}</option>`;
-  }).join("");
-
-  const firstUsd = packages[0] ? getBalProfitPrice(packages[0]) : 0;
-  const firstSyp = (firstUsd * rate).toFixed(3);
-  const isMtn = provider === "mtn";
-  const noteTitle = isMtn ? "الخدمة وحدات MTN" : "الخدمة وحدات سيريتيل لاحق الدفع";
-  const notePrefixes = isMtn ? `أرقام MTN تبدأ بـ 094، 095، 096.` : `أرقام سيريتيل تبدأ بـ 094، 095، 096.`;
-
-  return `
-    <div id="mohannad-shams-balance-box" data-provider="${provider}" data-cat-id="${catId}" style="max-width:440px;margin:12px auto;background:linear-gradient(180deg,#0c1527 0%,#060d1c 100%);border:1px solid rgba(56,189,248,0.35);border-radius:22px;padding:18px;color:#f8fafc;box-shadow:0 16px 38px rgba(2,132,199,0.22);">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;">
-        <div style="background:linear-gradient(135deg,#0284c7,#0369a1);border:1px solid rgba(56,189,248,0.55);border-radius:14px;padding:8px 12px;min-width:116px;">
-          <div id="msh-bal-usd" style="font-size:0.95rem;font-weight:800;color:#fff;" dir="ltr">$ ${firstUsd.toFixed(3)}</div>
-          <div id="msh-bal-syp" style="font-size:0.86rem;font-weight:800;color:#e0f2fe;margin-top:2px;" dir="ltr">${firstSyp} SYP</div>
-        </div>
-
-        <div style="display:flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:800;color:#fff;margin-top:4px;">
-          <i class="fa-regular fa-heart" style="color:#38bdf8;"></i>
-          <span>${catTitle || (isMtn ? "رصيد MTN" : "رصيد Syriatel")}</span>
-        </div>
-      </div>
-
-      <div style="margin-bottom:12px;">
-        <input type="text" id="msh-bal-phone" placeholder="أدخل الرقم بدون النداء" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#fff;font-size:0.9rem;outline:none;box-sizing:border-box;">
-      </div>
-
-      <div style="margin-bottom:16px;">
-        <select id="msh-bal-select" onchange="onShamsBalanceSelectChange()" style="width:100%;background:#050b18;border:1px solid rgba(56,189,248,0.28);border-radius:12px;padding:13px 14px;color:#38bdf8;font-size:0.92rem;font-weight:800;outline:none;box-sizing:border-box;">
-          ${optionsHtml}
-        </select>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:18px;">
-        <button type="button" onclick="onShamsBalanceCancel()" style="background:transparent;color:#f87171;border:1px solid rgba(239,68,68,0.6);border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
-          إلغاء
-        </button>
-        <button type="button" id="msh-bal-buy-btn" onclick="onShamsBalanceBuy('${catId}')" style="background:linear-gradient(135deg,#0284c7,#38bdf8);color:#060d1c;border:none;border-radius:14px;padding:10px 14px;font-size:0.92rem;font-weight:800;cursor:pointer;">
-          شراء
-        </button>
-      </div>
-
-      <div style="border-right:3px solid #38bdf8;padding-right:12px;font-size:0.82rem;line-height:1.75;color:#cbd5e1;">
-        <div style="color:#38bdf8;font-weight:800;margin-bottom:4px;">${noteTitle}</div>
-        <div>"التحويل يعمل تلقائياً، مدة التنفيذ سريعة."</div>
-        <div style="color:#f87171;font-weight:700;margin-top:6px;">ملاحظة: - عدم وضع رمز النداء +963 -</div>
-        <div style="color:#38bdf8;font-weight:700;">"${notePrefixes}"</div>
-      </div>
-    </div>
-  `;
-}
-
-function onShamsBalanceSelectChange() {
-  const sel = document.getElementById("msh-bal-select");
-  if (!sel) return;
-  const opt = sel.options[sel.selectedIndex];
-  const usd = Number(opt?.getAttribute("data-usd") || 0);
-  const syp = Number(opt?.getAttribute("data-syp") || 0);
-  if (document.getElementById("msh-bal-usd")) document.getElementById("msh-bal-usd").innerText = `$ ${usd.toFixed(3)}`;
-  if (document.getElementById("msh-bal-syp")) document.getElementById("msh-bal-syp").innerText = `${syp.toFixed(3)} SYP`;
-}
-
-function onShamsBalanceCancel() {
-  if (typeof backToCategories === "function") {
-    backToCategories();
-  } else if (typeof goHome === "function") {
-    goHome();
-  } else {
-    location.reload();
-  }
-}
-
-async function onShamsBalanceBuy(catId) {
-  const box = document.getElementById("mohannad-shams-balance-box");
-  const provider = box?.getAttribute("data-provider") || "syriatel";
-  const isMtn = provider === "mtn";
-  const resolvedCatId = catId || box?.getAttribute("data-cat-id") || (isMtn ? "cat_mtn_balance" : "cat_syriatel_balance");
-
-  const phone = (document.getElementById("msh-bal-phone")?.value || "").trim();
-  const sel = document.getElementById("msh-bal-select");
-  const prodId = sel?.value;
-  const optVal = sel?.options?.[sel.selectedIndex]?.getAttribute("data-val");
-
-  const pkgs = buildBalancePackageList(provider, resolvedCatId);
-  let pkg = pkgs.find(p => p.id === prodId) || (safeGetDB("products", []) || []).find(p => p && p.id === prodId);
-
-  if (!pkg && optVal) {
-    const numVal = Number(optVal);
-    pkg = {
-      id: prodId || `${provider}_pkg_${numVal}`,
-      categoryId: resolvedCatId,
-      name: `باقة ${numVal}`,
-      packageValue: numVal,
-      supplierPriceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
-      priceUSD: Number((numVal * SYRIATEL_UNIT_PRICE_USD).toFixed(5)),
-      isBalancePackage: true,
-      isMtnBalancePackage: isMtn
-    };
-  }
-
-  if (!phone) {
-    alert("⚠️ يرجى إدخال الرقم بدون النداء.");
-    return;
-  }
-  if (!pkg) return;
-
-  const finalPrice = getBalProfitPrice(pkg);
-  const selectedQty = Number(pkg.packageValue || optVal || 1);
-  const users = safeGetDB("users", []);
-  const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
-  if (!activeUser || !activeUser.name || activeUser.name === "زائر") {
-    if (typeof openAuthModal === "function") openAuthModal(false);
-    return;
-  }
-  if (isUserBanned(activeUser)) {
-    alert("⛔ هذا الحساب محظور من استخدام المتجر.");
-    return;
-  }
-
-  const curBal = Number(activeUser.balanceUSD || 0);
-  if (curBal < finalPrice) {
-    alert(`⚠️ رصيدك غير كافٍ. المطلوب: $${finalPrice.toFixed(3)} ورصيدك الحالي: $${curBal.toFixed(3)}.`);
-    return;
-  }
-
-  const buyBtn = document.getElementById("msh-bal-buy-btn");
-  if (buyBtn) { buyBtn.disabled = true; buyBtn.innerText = "جاري الإرسال..."; }
-
-  const supResult = await sendOrderToSupplier(pkg, phone, selectedQty);
-  if (buyBtn) { buyBtn.disabled = false; buyBtn.innerText = "شراء"; }
-
-  if (!supResult.ok) {
-    alert(supResult.message);
-    return;
-  }
-
-  const nextBal = Number((curBal - finalPrice).toFixed(3));
-  activeUser.balanceUSD = nextBal;
-  activeUser.balance = nextBal;
-  safeSetDB("users", [activeUser]);
-
-  const regObj = safeGetDB("cloud_users_registry", {}) || {};
-  Object.keys(regObj).forEach(k => {
-    const u = regObj[k];
-    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
-      u.balanceUSD = nextBal;
-      u.balance = nextBal;
-    }
-  });
-  safeSetDB("cloud_users_registry", regObj);
-
-  const nowTs = Date.now();
-  const orders = safeGetDB("orders", []) || [];
-  orders.unshift({
-    id: "ord_" + nowTs,
-    timestamp: nowTs,
-    userName: activeUser.name,
-    userEmail: activeUser.email || "",
-    supplierOrderId: supResult.supplierOrderId,
-    categoryName: isMtn ? "رصيد MTN" : "رصيد Syriatel",
-    packageName: `باقة ${selectedQty} - ${phone}`,
-    qty: selectedQty,
-    target: phone,
-    price: finalPrice,
-    status: supResult.status,
-    date: new Date(nowTs).toLocaleString("ar-SY")
-  });
-  safeSetDB("orders", orders);
-
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
-function refreshAdminUsersView() {
-  const fnNames = ["renderUsersAdmin", "loadUsersAdmin", "renderAdminUsers", "displayUsersList", "openUsersTab"];
-  for (const fn of fnNames) {
-    if (typeof window[fn] === "function") {
-      try {
-        window[fn]();
-        return true;
-      } catch (e) {}
-    }
-  }
-  return false;
-}
-
-function adminHandleBanUser(identifier) {
-  if (!identifier) return;
-  if (!confirm(`هل أنت متأكد من حظر المستخدم (${identifier}) من الموقع؟`)) return;
-  const ok = typeof banStoreUser === "function" ? banStoreUser(identifier) : false;
-  if (ok) {
-    refreshAdminUsersView();
-    alert("⛔ تم حظر المستخدم من استخدام المتجر.");
-  }
-}
-
-function adminHandleDeleteUser(identifier) {
-  if (!identifier) return;
-  if (!confirm(`هل أنت متأكد من حذف حساب المستخدم (${identifier}) نهائياً من الموقع؟`)) return;
-  const ok = typeof deleteStoreUserFromSite === "function" ? deleteStoreUserFromSite(identifier) : false;
-  if (ok) {
-    refreshAdminUsersView();
-    alert("🗑️ تم حذف المستخدم من الموقع.");
-  }
-}
-
-function buildUserBanAndDeleteButtonsHTML(user) {
-  const idVal = String((user && (user.email || user.id || user.name)) || "").replace(/'/g, "\\'");
-  const banned = typeof isUserBanned === "function" ? isUserBanned(user) : false;
-  return `
-    <button type="button" onclick="adminHandleBanUser('${idVal}')" style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
-      ${banned ? "محظور ✓" : "حظر"}
-    </button>
-    <button type="button" onclick="adminHandleDeleteUser('${idVal}')" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
-      حذف
-    </button>
-  `;
-}
+  const d
