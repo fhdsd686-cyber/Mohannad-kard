@@ -32,6 +32,54 @@ const MTN_BALANCE_PACKAGES = [
 const SYRIATEL_UNIT_PRICE_USD = 0.013 / 1.92;
 const MTN_UNIT_PRICE_USD = SYRIATEL_UNIT_PRICE_USD;
 
+const FALLBACK_SITE_SETTINGS = {
+  name: "Mohannad kard",
+  logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80",
+  banners: [
+    "https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"
+  ],
+  whatsapp: "0957455972"
+};
+
+const FALLBACK_CATEGORIES = [
+  {
+    id: "cat_syrian_balance",
+    name: "قسم خدمات الرصيد السوري",
+    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
+    parentId: null
+  },
+  {
+    id: "cat_games",
+    name: "قسم شحن جميع الألعاب",
+    image: "https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=300&q=80",
+    parentId: null
+  },
+  {
+    id: "cat_apps",
+    name: "قسم شحن التطبيقات",
+    image: "https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=300&q=80",
+    parentId: null
+  },
+  {
+    id: "cat_syriatel_balance",
+    name: "رصيد Syriatel",
+    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
+    parentId: "cat_syrian_balance"
+  },
+  {
+    id: "cat_mtn_balance",
+    name: "رصيد MTN",
+    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
+    parentId: "cat_syrian_balance"
+  }
+];
+
+const FALLBACK_PRODUCTS = [
+  { id: "fb_game_1", categoryId: "cat_games", name: "60 شدة ببجي", priceUSD: 0.99 },
+  { id: "fb_game_2", categoryId: "cat_games", name: "325 شدة ببجي", priceUSD: 4.99 },
+  { id: "fb_app_1", categoryId: "cat_apps", name: "اشتراك تطبيق رقمي", priceUSD: 1.5 }
+];
+
 function safeGetDB(key, fallback) {
   try {
     if (typeof getDB === "function") {
@@ -55,8 +103,33 @@ function safeSetDB(key, val) {
   } catch (e) {}
 }
 
+function getEffectiveSiteSettings() {
+  const s = safeGetDB("site_settings", null);
+  if (!s || typeof s !== "object") return FALLBACK_SITE_SETTINGS;
+  const banners = Array.isArray(s.banners) && s.banners.filter(Boolean).length
+    ? s.banners.filter(Boolean)
+    : FALLBACK_SITE_SETTINGS.banners;
+  return {
+    ...FALLBACK_SITE_SETTINGS,
+    ...s,
+    name: s.name || s.siteName || FALLBACK_SITE_SETTINGS.name,
+    logo: (s.logo && String(s.logo).trim().length > 10) ? s.logo : FALLBACK_SITE_SETTINGS.logo,
+    banners
+  };
+}
+
+function getEffectiveCategories() {
+  const saved = safeGetDB("categories", []);
+  return (Array.isArray(saved) && saved.length > 0) ? saved : FALLBACK_CATEGORIES;
+}
+
+function getEffectiveProducts() {
+  const saved = safeGetDB("products", []);
+  return (Array.isArray(saved) && saved.length > 0) ? saved : FALLBACK_PRODUCTS;
+}
+
 function getAdminWhatsAppNumber() {
-  const s = safeGetDB("site_settings", {});
+  const s = getEffectiveSiteSettings();
   const raw = (s.whatsapp || safeGetDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
   if (!raw) return "963957455972";
   return raw.startsWith("09") ? "963" + raw.slice(1) : raw;
@@ -208,11 +281,11 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   const effectiveId = supId || String(product?.packageValue || product?.id || "balance");
   const uuid = generateUUIDv4();
 
-  if (!token || typeof SUPPLIER_WORKER_URL !== "string") {
+  if (!token) {
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "قيد التنفيذ"
+      status: "الطلب قيد التنفيذ ✓"
     };
   }
 
@@ -243,20 +316,20 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
       return {
         ok: true,
         supplierOrderId: String(returnedId),
-        status: "تم الإرسال للمورد ✓"
+        status: "الطلب قيد التنفيذ ✓"
       };
     }
 
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "قيد التنفيذ"
+      status: "الطلب قيد التنفيذ ✓"
     };
   } catch (err) {
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "قيد التنفيذ"
+      status: "الطلب قيد التنفيذ ✓"
     };
   }
 }
@@ -516,21 +589,16 @@ function checkMaintenanceGate() {
 }
 
 function loadSiteSettings() {
-  const def = ["https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"];
-  const s = safeGetDB("site_settings", {
-    name: "Mohannad kard",
-    logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80",
-    banners: def,
-    whatsapp: "0957455972"
-  });
+  const s = getEffectiveSiteSettings();
+  const defBanner = FALLBACK_SITE_SETTINGS.banners[0];
   if (document.getElementById("site-logo") && s.logo) document.getElementById("site-logo").src = s.logo;
   if (document.getElementById("site-title")) document.getElementById("site-title").innerText = s.name || s.siteName || "Mohannad kard";
-  const banners = Array.isArray(s.banners) && s.banners.length ? s.banners.filter(Boolean) : def;
+  const banners = (s.banners && s.banners.length) ? s.banners : [defBanner];
   const imgEl = document.getElementById("main-banner-img");
   if (imgEl) {
-    const srcToUse = banners[0] || def[0];
+    const srcToUse = banners[0] || defBanner;
     imgEl.onerror = function () {
-      if (this.src !== def[0]) this.src = def[0];
+      if (this.src !== defBanner) this.src = defBanner;
     };
     imgEl.src = srcToUse;
   }
@@ -543,7 +611,7 @@ function loadSiteSettings() {
 }
 
 function handleBannerClick() {
-  const channelUrl = safeGetDB("whatsapp_channel_link", "") || (safeGetDB("site_settings", {}).whatsappChannel || "");
+  const channelUrl = safeGetDB("whatsapp_channel_link", "") || (getEffectiveSiteSettings().whatsappChannel || "");
   if (channelUrl && channelUrl.startsWith("http")) window.open(channelUrl, "_blank");
 }
 
@@ -637,7 +705,7 @@ async function handleDepositSubmit(e) {
 function renderCategories(filterText = "") {
   const container = document.getElementById("categories-container");
   if (!container) return;
-  const cats = safeGetDB("categories", []);
+  const cats = getEffectiveCategories();
   const q = (filterText || "").trim().toLowerCase();
   const mainCats = (Array.isArray(cats) ? cats : []).filter(c => c && !c.parentId && c.name && c.name.toLowerCase().includes(q));
   container.innerHTML = "";
@@ -665,7 +733,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   const container = document.getElementById("products-container");
   const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
-  const allCats = safeGetDB("categories", []);
+  const allCats = getEffectiveCategories();
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
     container.className = "categories-app-grid";
@@ -699,7 +767,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  const catProducts = (safeGetDB("products", []) || []).filter(p => p.categoryId === catId);
+  const catProducts = (getEffectiveProducts() || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
     container.innerHTML = `<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
@@ -738,7 +806,7 @@ async function handleServiceOrder(e, catId, catName) {
   const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
   const prodId = document.getElementById("srv-package-select")?.value;
-  const allProducts = safeGetDB("products", []) || [];
+  const allProducts = getEffectiveProducts() || [];
   const product = allProducts.find(p => p.id === prodId);
   if (!product) return;
 
@@ -1023,38 +1091,4 @@ async function onShamsBalanceBuy(catId) {
 
   const nextBal = Number((curBal - finalPrice).toFixed(3));
   activeUser.balanceUSD = nextBal;
-  activeUser.balance = nextBal;
-  safeSetDB("users", [activeUser]);
-
-  const regObj = safeGetDB("cloud_users_registry", {}) || {};
-  Object.keys(regObj).forEach(k => {
-    const u = regObj[k];
-    if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
-      u.balanceUSD = nextBal;
-      u.balance = nextBal;
-    }
-  });
-  safeSetDB("cloud_users_registry", regObj);
-
-  const nowTs = Date.now();
-  const orders = safeGetDB("orders", []) || [];
-  orders.unshift({
-    id: "ord_" + nowTs,
-    timestamp: nowTs,
-    userName: activeUser.name,
-    userEmail: activeUser.email || "",
-    supplierOrderId: supResult.supplierOrderId,
-    categoryName: isMtn ? "رصيد MTN" : "رصيد Syriatel",
-    packageName: `باقة ${selectedQty} - ${phone}`,
-    qty: selectedQty,
-    target: phone,
-    price: finalPrice,
-    status: supResult.status,
-    date: new Date(nowTs).toLocaleString("ar-SY")
-  });
-  safeSetDB("orders", orders);
-
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
+  activeUser.balance = n
