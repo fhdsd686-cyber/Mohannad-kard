@@ -1,4 +1,6 @@
-// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني + تسجيل تاريخ الإنشاء) ---
+// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني + تسجيل تاريخ الإنشاء + مزامنة Cloudflare Worker) ---
+
+const WORKER_AUTH_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 
 const ADMIN_ACCOUNT_SEED = {
   id: "admin_mohannad_kard",
@@ -19,6 +21,71 @@ const ADMIN_ACCOUNT_SEED = {
 
 let isSignupMode = false;
 
+function getUserKey(u) {
+  if (!u) return "";
+  return (u.email || u.username || u.name || u.id || "").toString().trim().toLowerCase();
+}
+
+function mergeUsersLists(localList, remoteList) {
+  const map = new Map();
+
+  const putUser = (u) => {
+    if (!u || typeof u !== "object") return;
+    const key = getUserKey(u);
+    if (!key) return;
+    const existing = map.get(key) || {};
+    map.set(key, { ...existing, ...u });
+  };
+
+  (Array.isArray(remoteList) ? remoteList : []).forEach(putUser);
+  (Array.isArray(localList) ? localList : []).forEach(putUser);
+
+  const result = Array.from(map.values());
+  const adminKey = ADMIN_ACCOUNT_SEED.email.toLowerCase();
+  const hasAdmin = result.some(
+    u => u && ((u.email && u.email.toLowerCase() === adminKey) || (u.name && u.name.toLowerCase() === ADMIN_ACCOUNT_SEED.name.toLowerCase()))
+  );
+  if (!hasAdmin) {
+    result.unshift({ ...ADMIN_ACCOUNT_SEED });
+  }
+  return result;
+}
+
+async function syncUsersFromWorker() {
+  try {
+    const res = await fetch(`${WORKER_AUTH_URL}/?action=users`, {
+      method: "GET",
+      cache: "no-store"
+    });
+    if (!res.ok) return getAccountsRegistry();
+    const data = await res.json();
+    const remoteUsers = Array.isArray(data?.users) ? data.users : [];
+    const currentLocal = getAccountsRegistry();
+    const merged = mergeUsersLists(currentLocal, remoteUsers);
+    saveAccountsRegistry(merged, false);
+
+    if (typeof renderUsersTable === "function") renderUsersTable();
+    if (typeof updateUserUI === "function") updateUserUI();
+    return merged;
+  } catch (e) {
+    return getAccountsRegistry();
+  }
+}
+
+async function pushUserToWorker(userObj) {
+  if (!userObj || !userObj.name) return;
+  try {
+    await fetch(WORKER_AUTH_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "new_user_registered",
+        user: userObj
+      })
+    });
+  } catch (e) {}
+}
+
 function getAccountsRegistry() {
   const reg = getDB("cloud_users_registry", {});
   const list = Array.isArray(reg) ? reg : Object.values(reg || {});
@@ -28,20 +95,21 @@ function getAccountsRegistry() {
   );
   if (!hasAdmin) {
     list.unshift({ ...ADMIN_ACCOUNT_SEED });
-    saveAccountsRegistry(list);
+    saveAccountsRegistry(list, false);
   }
   return list;
 }
 
-function saveAccountsRegistry(list) {
+function saveAccountsRegistry(list, shouldSyncWorker = false) {
   const objMap = {};
   (Array.isArray(list) ? list : []).forEach(u => {
     if (!u) return;
-    const key = (u.email || u.username || u.name || u.id || "").toString().trim().toLowerCase();
+    const key = getUserKey(u);
     if (key) objMap[key] = u;
   });
+  const finalList = Array.isArray(list) ? list : Object.values(objMap);
   setDB("cloud_users_registry", objMap);
-  setDB("users_list", Array.isArray(list) ? list : Object.values(objMap));
+  setDB("users_list", finalList);
 }
 
 function getActiveSessionUser() {
@@ -128,7 +196,7 @@ function syncAuthModalUI() {
   }
 }
 
-function handleAuthSubmit(e) {
+async function handleAuthSubmit(e) {
   e.preventDefault();
   const identifier = (document.getElementById("auth-identifier")?.value || "").trim();
   const password = (document.getElementById("auth-password")?.value || "").trim();
@@ -140,7 +208,7 @@ function handleAuthSubmit(e) {
     return;
   }
 
-  let registry = getAccountsRegistry();
+  let registry = await syncUsersFromWorker();
 
   if (isSignupMode) {
     if (!fullname || !signupEmail) {
@@ -164,6 +232,8 @@ function handleAuthSubmit(e) {
       password: password,
       role: "عضو",
       isAdmin: false,
+      banned: false,
+      isBanned: false,
       balanceUSD: 0,
       balance: 0,
       phone: "",
@@ -173,8 +243,11 @@ function handleAuthSubmit(e) {
     };
 
     registry.push(newUser);
-    saveAccountsRegistry(registry);
+    saveAccountsRegistry(registry, false);
     setActiveSessionUser(newUser);
+    await pushUserToWorker(newUser);
+    await syncUsersFromWorker();
+
     closeAuthModal();
     if (typeof updateUserUI === "function") updateUserUI();
     if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
@@ -271,7 +344,7 @@ function closeChangeEmailModal() {
   document.getElementById("change-email-modal")?.classList.add("hidden");
 }
 
-function handleChangeEmailSubmit(e) {
+async function handleChangeEmailSubmit(e) {
   e.preventDefault();
   const active = getActiveSessionUser();
   if (!active) {
@@ -304,8 +377,8 @@ function handleChangeEmailSubmit(e) {
   }
 
   const oldEmailLower = (active.email || "").toLowerCase();
-  active.email = newEmail;
-  setActiveSessionUser(active);
+  const updatedActive = { ...active, email: newEmail };
+  setActiveSessionUser(updatedActive);
 
   const updatedList = registry.map(u => {
     if (!u) return u;
@@ -318,7 +391,10 @@ function handleChangeEmailSubmit(e) {
     return u;
   });
 
-  saveAccountsRegistry(updatedList);
+  saveAccountsRegistry(updatedList, false);
+  await pushUserToWorker(updatedActive);
+  await syncUsersFromWorker();
+
   closeChangeEmailModal();
   if (typeof updateUserUI === "function") updateUserUI();
   alert(`✅ تم تحديث البريد الإلكتروني بنجاح إلى: ${newEmail}`);
@@ -327,5 +403,6 @@ function handleChangeEmailSubmit(e) {
 (function ensureAdminSeedOnLoad() {
   try {
     getAccountsRegistry();
+    syncUsersFromWorker();
   } catch (e) {}
 })();
