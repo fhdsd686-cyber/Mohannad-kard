@@ -1,4 +1,6 @@
-// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني من داخل الحساب) ---
+// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني + تسجيل تاريخ الإنشاء + إرسال للـ Worker) ---
+
+const AUTH_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 
 const ADMIN_ACCOUNT_SEED = {
   id: "admin_mohannad_kard",
@@ -13,10 +15,25 @@ const ADMIN_ACCOUNT_SEED = {
   balance: 0,
   phone: "0957455972",
   whatsapp: "0957455972",
+  createdAt: new Date().toLocaleString("ar-SY"),
   avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
 };
 
 let isSignupMode = false;
+
+function sendUserToWorkerBackground(userObj) {
+  if (!userObj || !userObj.name) return;
+  try {
+    fetch(AUTH_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "new_user_registered",
+        user: userObj
+      })
+    }).catch(() => {});
+  } catch (e) {}
+}
 
 function getAccountsRegistry() {
   const reg = getDB("cloud_users_registry", {});
@@ -167,12 +184,14 @@ function handleAuthSubmit(e) {
       balance: 0,
       phone: "",
       whatsapp: "",
+      createdAt: new Date().toLocaleString("ar-SY"),
       avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
     };
 
     registry.push(newUser);
     saveAccountsRegistry(registry);
     setActiveSessionUser(newUser);
+    sendUserToWorkerBackground(newUser);
     closeAuthModal();
     if (typeof updateUserUI === "function") updateUserUI();
     if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
@@ -317,6 +336,7 @@ function handleChangeEmailSubmit(e) {
   });
 
   saveAccountsRegistry(updatedList);
+  sendUserToWorkerBackground(active);
   closeChangeEmailModal();
   if (typeof updateUserUI === "function") updateUserUI();
   alert(`✅ تم تحديث البريد الإلكتروني بنجاح إلى: ${newEmail}`);
