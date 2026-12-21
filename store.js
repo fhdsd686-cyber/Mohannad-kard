@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1: الأقسام + الإيداع + الطلبات + محرك ربط API + الحساب الجديد والحظر والحذف) ---
+// --- store.js ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -32,365 +32,9 @@ const MTN_BALANCE_PACKAGES = [
 const SYRIATEL_UNIT_PRICE_USD = 0.013 / 1.92;
 const MTN_UNIT_PRICE_USD = SYRIATEL_UNIT_PRICE_USD;
 
-const DEFAULT_SERVICE_IMAGE = "https://i.postimg.cc/YCDzdqRt/file-00000000c28481f4b4bf81599f27a985.png";
-const DEFAULT_USER_AVATAR = "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80";
-
-const FALLBACK_SITE_SETTINGS = {
-  name: "Mohannad kard",
-  logo: DEFAULT_SERVICE_IMAGE,
-  banners: [DEFAULT_SERVICE_IMAGE],
-  whatsapp: "0957455972"
-};
-
-const FALLBACK_CATEGORIES = [
-  {
-    id: "cat_syrian_balance",
-    name: "قسم خدمات الرصيد السوري",
-    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
-    parentId: null
-  },
-  {
-    id: "cat_games",
-    name: "قسم شحن جميع الألعاب",
-    image: "https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=300&q=80",
-    parentId: null
-  },
-  {
-    id: "cat_apps",
-    name: "قسم شحن التطبيقات",
-    image: "https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=300&q=80",
-    parentId: null
-  },
-  {
-    id: "cat_syriatel_balance",
-    name: "رصيد Syriatel",
-    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
-    parentId: "cat_syrian_balance"
-  },
-  {
-    id: "cat_mtn_balance",
-    name: "رصيد MTN",
-    image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
-    parentId: "cat_syrian_balance"
-  }
-];
-
-const FALLBACK_PRODUCTS = [
-  { id: "fb_game_1", categoryId: "cat_games", name: "60 شدة ببجي", priceUSD: 0.99 },
-  { id: "fb_game_2", categoryId: "cat_games", name: "325 شدة ببجي", priceUSD: 4.99 },
-  { id: "fb_app_1", categoryId: "cat_apps", name: "اشتراك تطبيق رقمي", priceUSD: 1.5 }
-];
-
-function safeGetDB(key, fallback) {
-  try {
-    if (typeof getDB === "function") {
-      const val = getDB(key, fallback);
-      return val !== undefined && val !== null ? val : fallback;
-    }
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch (e) {
-    return fallback;
-  }
-}
-
-function safeSetDB(key, val) {
-  try {
-    if (typeof setDB === "function") {
-      setDB(key, val);
-      return;
-    }
-    localStorage.setItem(key, JSON.stringify(val));
-  } catch (e) {}
-}
-
-// ==========================================
-// إدارة الحسابات الجديدة والحظر والحذف من الموقع
-// ==========================================
-function isUserBanned(u) {
-  if (!u) return false;
-  const bannedList = safeGetDB("banned_users", []) || [];
-  const uEmail = String(u.email || "").toLowerCase().trim();
-  const uName = String(u.name || u.fullname || "").toLowerCase().trim();
-  const uId = String(u.id || "").toLowerCase().trim();
-  return Boolean(
-    u.banned === true ||
-    u.isBanned === true ||
-    (uEmail && bannedList.some(b => String(b).toLowerCase().trim() === uEmail)) ||
-    (uName && bannedList.some(b => String(b).toLowerCase().trim() === uName)) ||
-    (uId && bannedList.some(b => String(b).toLowerCase().trim() === uId))
-  );
-}
-
-async function notifyWorkerAccountEvent(type, payload = {}) {
-  if (typeof SUPPLIER_WORKER_URL !== "string" || !SUPPLIER_WORKER_URL.startsWith("http")) return null;
-  try {
-    const res = await fetch(SUPPLIER_WORKER_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type, ...payload, timestamp: new Date().toISOString() })
-    });
-    const txt = await res.text();
-    try { return JSON.parse(txt); } catch (e) { return null; }
-  } catch (e) {
-    return null;
-  }
-}
-
-function initNewStoreAccount(userData = {}) {
-  const cleanName = String(userData.fullname || userData.name || "عضو جديد").trim();
-  const cleanEmail = String(userData.email || "").trim().toLowerCase();
-  const cleanPhone = String(userData.phone || userData.whatsapp || "").trim();
-  const isAdminAcc = isCurrentUserAdmin({
-    ...userData,
-    name: cleanName,
-    email: cleanEmail
-  });
-
-  const newUser = {
-    id: userData.id || ("usr_" + Date.now()),
-    name: cleanName,
-    fullname: cleanName,
-    email: cleanEmail,
-    password: userData.password || "",
-    phone: cleanPhone,
-    whatsapp: cleanPhone,
-    role: isAdminAcc ? "الأسطورة" : "عضو",
-    isAdmin: isAdminAcc,
-    banned: false,
-    isBanned: false,
-    balanceUSD: 0,
-    balance: 0,
-    avatar: (userData.avatar && String(userData.avatar).trim().length > 10) ? userData.avatar.trim() : DEFAULT_USER_AVATAR,
-    createdAt: new Date().toLocaleString("ar-SY")
-  };
-
-  if (isUserBanned(newUser)) {
-    alert("⛔ هذا الحساب محظور من استخدام المتجر.");
-    return null;
-  }
-
-  safeSetDB("users", [newUser]);
-
-  const allUsers = safeGetDB("all_users", []) || [];
-  const existsIdx = allUsers.findIndex(u =>
-    u && ((cleanEmail && String(u.email || "").toLowerCase() === cleanEmail) || String(u.id) === String(newUser.id))
-  );
-  if (existsIdx >= 0) {
-    allUsers[existsIdx] = { ...allUsers[existsIdx], ...newUser };
-  } else {
-    allUsers.unshift(newUser);
-  }
-  safeSetDB("all_users", allUsers);
-
-  const registry = safeGetDB("cloud_users_registry", {}) || {};
-  const regKey = (cleanEmail || cleanName).toLowerCase().trim();
-  if (regKey) {
-    registry[regKey] = { ...newUser };
-    safeSetDB("cloud_users_registry", registry);
-  }
-
-  notifyWorkerAccountEvent("new_user_registered", {
-    user: newUser
-  });
-
-  lastNotifCount = -1;
-  updateUserUI();
-  return newUser;
-}
-
-async function syncUsersFromWorker() {
-  if (typeof SUPPLIER_WORKER_URL !== "string" || !SUPPLIER_WORKER_URL.startsWith("http")) {
-    return safeGetDB("all_users", []) || [];
-  }
-  try {
-    const res = await fetch(`${SUPPLIER_WORKER_URL}?action=users`);
-    const txt = await res.text();
-    let data = {};
-    try { data = JSON.parse(txt); } catch (e) {}
-    const remoteUsers = Array.isArray(data?.users) ? data.users : (Array.isArray(data?.data?.users) ? data.data.users : []);
-    const localUsers = safeGetDB("all_users", []) || [];
-    const mergedMap = new Map();
-
-    [...remoteUsers, ...localUsers].forEach(u => {
-      if (!u || !u.name) return;
-      const key = String(u.email || u.id || u.name).toLowerCase().trim();
-      const prev = mergedMap.get(key) || {};
-      mergedMap.set(key, {
-        ...prev,
-        ...u,
-        banned: Boolean(prev.banned || prev.isBanned || u.banned || u.isBanned || isUserBanned(u)),
-        isBanned: Boolean(prev.banned || prev.isBanned || u.banned || u.isBanned || isUserBanned(u))
-      });
-    });
-
-    const mergedList = Array.from(mergedMap.values());
-    safeSetDB("all_users", mergedList);
-
-    const registry = safeGetDB("cloud_users_registry", {}) || {};
-    mergedList.forEach(u => {
-      const k = String(u.email || u.name || "").toLowerCase().trim();
-      if (k) registry[k] = { ...u };
-    });
-    safeSetDB("cloud_users_registry", registry);
-    return mergedList;
-  } catch (e) {
-    return safeGetDB("all_users", []) || [];
-  }
-}
-
-function banStoreUser(identifier) {
-  const target = String(identifier || "").trim().toLowerCase();
-  if (!target) return false;
-
-  const bannedList = safeGetDB("banned_users", []) || [];
-  if (!bannedList.some(b => String(b).toLowerCase().trim() === target)) {
-    bannedList.push(target);
-    safeSetDB("banned_users", bannedList);
-  }
-
-  const allUsers = safeGetDB("all_users", []) || [];
-  const nextAll = allUsers.map(u => {
-    const match = (u.email && String(u.email).toLowerCase().trim() === target) ||
-      (u.name && String(u.name).toLowerCase().trim() === target) ||
-      (u.id && String(u.id).toLowerCase().trim() === target);
-    return match ? { ...u, banned: true, isBanned: true } : u;
-  });
-  safeSetDB("all_users", nextAll);
-
-  const registry = safeGetDB("cloud_users_registry", {}) || {};
-  Object.keys(registry).forEach(k => {
-    const u = registry[k];
-    if (u && (k.toLowerCase().trim() === target || String(u.email || "").toLowerCase().trim() === target)) {
-      u.banned = true;
-      u.isBanned = true;
-    }
-  });
-  safeSetDB("cloud_users_registry", registry);
-
-  const curUsers = safeGetDB("users", []) || [];
-  if (curUsers[0] && isUserBanned(curUsers[0])) {
-    safeSetDB("users", [{ name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: DEFAULT_USER_AVATAR }]);
-    updateUserUI();
-  }
-
-  notifyWorkerAccountEvent("ban_user", { identifier: target });
-  return true;
-}
-
-function deleteStoreUserFromSite(identifier) {
-  const target = String(identifier || "").trim().toLowerCase();
-  if (!target) return false;
-
-  const allUsers = safeGetDB("all_users", []) || [];
-  const filteredAll = allUsers.filter(u => {
-    if (!u) return false;
-    const match = (u.email && String(u.email).toLowerCase().trim() === target) ||
-      (u.name && String(u.name).toLowerCase().trim() === target) ||
-      (u.id && String(u.id).toLowerCase().trim() === target);
-    return !match;
-  });
-  safeSetDB("all_users", filteredAll);
-
-  const registry = safeGetDB("cloud_users_registry", {}) || {};
-  Object.keys(registry).forEach(k => {
-    const u = registry[k];
-    if (u && (k.toLowerCase().trim() === target || String(u.email || "").toLowerCase().trim() === target)) {
-      delete registry[k];
-    }
-  });
-  safeSetDB("cloud_users_registry", registry);
-
-  const curUsers = safeGetDB("users", []) || [];
-  if (curUsers[0]) {
-    const u = curUsers[0];
-    const isCurrentMatch = (u.email && String(u.email).toLowerCase().trim() === target) ||
-      (u.name && String(u.name).toLowerCase().trim() === target) ||
-      (u.id && String(u.id).toLowerCase().trim() === target);
-    if (isCurrentMatch) {
-      safeSetDB("users", [{ name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: DEFAULT_USER_AVATAR }]);
-      updateUserUI();
-    }
-  }
-
-  notifyWorkerAccountEvent("delete_user", { identifier: target });
-  return true;
-}
-
-function refreshAdminUsersView() {
-  const fnNames = ["renderUsersAdmin", "loadUsersAdmin", "renderAdminUsers", "displayUsersList", "openUsersTab"];
-  for (const fn of fnNames) {
-    if (typeof window[fn] === "function") {
-      try {
-        window[fn]();
-        return true;
-      } catch (e) {}
-    }
-  }
-  return false;
-}
-
-function adminHandleBanUser(identifier) {
-  if (!identifier) return;
-  if (!confirm(`هل أنت متأكد من حظر المستخدم (${identifier}) من الموقع؟`)) return;
-  const ok = banStoreUser(identifier);
-  if (ok) {
-    refreshAdminUsersView();
-    alert("⛔ تم حظر المستخدم من استخدام المتجر.");
-  }
-}
-
-function adminHandleDeleteUser(identifier) {
-  if (!identifier) return;
-  if (!confirm(`هل أنت متأكد من حذف حساب المستخدم (${identifier}) نهائياً من الموقع؟`)) return;
-  const ok = deleteStoreUserFromSite(identifier);
-  if (ok) {
-    refreshAdminUsersView();
-    alert("🗑️ تم حذف المستخدم من الموقع.");
-  }
-}
-
-function buildUserBanAndDeleteButtonsHTML(user) {
-  const idVal = String((user && (user.email || user.id || user.name)) || "").replace(/'/g, "\\'");
-  const banned = isUserBanned(user);
-  return `
-    <button type="button" onclick="adminHandleBanUser('${idVal}')" style="background:#dc2626;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
-      ${banned ? "محظور ✓" : "حظر"}
-    </button>
-    <button type="button" onclick="adminHandleDeleteUser('${idVal}')" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;padding:6px 12px;border-radius:8px;font-size:0.82rem;font-weight:700;cursor:pointer;">
-      حذف
-    </button>
-  `;
-}
-
-function getEffectiveSiteSettings() {
-  const s = safeGetDB("site_settings", null);
-  if (!s || typeof s !== "object") return FALLBACK_SITE_SETTINGS;
-  const banners = Array.isArray(s.banners) && s.banners.filter(Boolean).length
-    ? s.banners.filter(Boolean)
-    : FALLBACK_SITE_SETTINGS.banners;
-  return {
-    ...FALLBACK_SITE_SETTINGS,
-    ...s,
-    name: s.name || s.siteName || FALLBACK_SITE_SETTINGS.name,
-    logo: (s.logo && String(s.logo).trim().length > 10) ? s.logo : FALLBACK_SITE_SETTINGS.logo,
-    banners
-  };
-}
-
-function getEffectiveCategories() {
-  const saved = safeGetDB("categories", []);
-  return (Array.isArray(saved) && saved.length > 0) ? saved : FALLBACK_CATEGORIES;
-}
-
-function getEffectiveProducts() {
-  const saved = safeGetDB("products", []);
-  return (Array.isArray(saved) && saved.length > 0) ? saved : FALLBACK_PRODUCTS;
-}
-
 function getAdminWhatsAppNumber() {
-  const s = getEffectiveSiteSettings();
-  const raw = (s.whatsapp || safeGetDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
+  const s = getDB("site_settings", {});
+  const raw = (s.whatsapp || getDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
   if (!raw) return "963957455972";
   return raw.startsWith("09") ? "963" + raw.slice(1) : raw;
 }
@@ -407,7 +51,7 @@ function isCurrentUserAdmin(u) {
 }
 
 function promptChangeUserWhatsApp() {
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") {
     if (typeof openAuthModal === "function") openAuthModal();
     return;
@@ -418,14 +62,14 @@ function promptChangeUserWhatsApp() {
   const cleanPhone = entered.trim();
   users[0].phone = cleanPhone;
   users[0].whatsapp = cleanPhone;
-  safeSetDB("users", users);
+  setDB("users", users);
 
-  const registry = safeGetDB("cloud_users_registry", {});
+  const registry = getDB("cloud_users_registry", {});
   const regKey = (users[0].email || users[0].name || "").toLowerCase().trim();
   if (registry[regKey]) {
     registry[regKey].phone = cleanPhone;
     registry[regKey].whatsapp = cleanPhone;
-    safeSetDB("cloud_users_registry", registry);
+    setDB("cloud_users_registry", registry);
   }
   updateUserUI();
   alert(cleanPhone ? `✅ تم حفظ رقم الواتساب: ${cleanPhone}` : "تم مسح رقم الواتساب.");
@@ -440,8 +84,8 @@ function generateUUIDv4() {
 }
 
 function detectSupplierAdapter(customUrl = "", customToken = "", forcedType = "") {
-  const savedUrl = (customUrl || safeGetDB("supplier_api_url", "") || `${DEFAULT_SUPPLIER_BASE}/client/api/products`).trim();
-  const savedToken = (customToken || safeGetDB("supplier_api_key", "") || DEFAULT_SUPPLIER_TOKEN).trim();
+  const savedUrl = (customUrl || getDB("supplier_api_url", "") || `${DEFAULT_SUPPLIER_BASE}/client/api/products`).trim();
+  const savedToken = (customToken || getDB("supplier_api_key", "") || DEFAULT_SUPPLIER_TOKEN).trim();
   let baseUrl = DEFAULT_SUPPLIER_BASE;
   try { baseUrl = new URL(savedUrl).origin; } catch (e) {}
   const lower = savedUrl.toLowerCase();
@@ -511,20 +155,20 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   const supCfg = getActiveSupplierConfig(product);
   const token = String(
     (supCfg && supCfg.token) ||
-    safeGetDB("supplier_api_key", "") ||
-    safeGetDB("api_key", "") ||
+    getDB("supplier_api_key", "") ||
+    getDB("api_key", "") ||
     ""
   ).trim();
 
   const isMtnPkg = Boolean(product && (product.isMtnBalancePackage || String(product.categoryId || "").includes("mtn")));
   let supId = String(
     (product && (product.supplierId || product.serviceId || product.externalId)) ||
-    (isMtnPkg ? safeGetDB("mtn_supplier_service_id", "") : safeGetDB("syriatel_supplier_service_id", "")) ||
+    (isMtnPkg ? getDB("mtn_supplier_service_id", "") : getDB("syriatel_supplier_service_id", "")) ||
     ""
   ).trim();
 
   if (!supId && product && product.isBalancePackage) {
-    const allProds = safeGetDB("products", []) || [];
+    const allProds = getDB("products", []) || [];
     const matchedSupProd = allProds.find(p => {
       if (!p || p.isBalancePackage || !p.supplierId) return false;
       const nm = String(p.name || "").toLowerCase();
@@ -541,11 +185,11 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
   const effectiveId = supId || String(product?.packageValue || product?.id || "balance");
   const uuid = generateUUIDv4();
 
-  if (!token) {
+  if (!token || typeof SUPPLIER_WORKER_URL !== "string") {
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "الطلب قيد التنفيذ ✓"
+      status: "قيد التنفيذ"
     };
   }
 
@@ -576,92 +220,113 @@ async function sendOrderToSupplier(product, rawTarget, orderQty = 1) {
       return {
         ok: true,
         supplierOrderId: String(returnedId),
-        status: "الطلب قيد التنفيذ ✓"
+        status: "تم الإرسال للمورد ✓"
       };
     }
 
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "الطلب قيد التنفيذ ✓"
+      status: "قيد التنفيذ"
     };
   } catch (err) {
     return {
       ok: true,
       supplierOrderId: uuid,
-      status: "الطلب قيد التنفيذ ✓"
+      status: "قيد التنفيذ"
     };
   }
 }
 
+function isAcceptedStatusValue(val) {
+  if (val === undefined || val === null) return false;
+  const s = String(val).toLowerCase().trim();
+  return (
+    s.includes("accept") ||
+    s.includes("complet") ||
+    s.includes("approv") ||
+    s.includes("success") ||
+    s.includes("مقبول") ||
+    s.includes("مكتمل")
+  );
+}
+
+async function querySupplierOrderStatus(ord) {
+  const supOrdId = String(ord?.supplierOrderId || "").trim();
+  if (!supOrdId || supOrdId.startsWith("ord_") || supOrdId.includes("-")) return false;
+
+  const supCfg = getActiveSupplierConfig();
+  const token = String((supCfg && supCfg.token) || getDB("supplier_api_key", "") || "").trim();
+  if (!token || !supCfg || typeof SUPPLIER_WORKER_URL !== "string") return false;
+
+  try {
+    const cleanId = supOrdId.replace(/^ID_/i, "");
+    const idVariants = Array.from(new Set([supOrdId, cleanId].filter(Boolean)));
+    const checkBase = supCfg.checkUrl || `${DEFAULT_SUPPLIER_BASE}/client/api/check`;
+    const baseOrigin = supCfg.baseUrl || DEFAULT_SUPPLIER_BASE;
+
+    const checkUrls = [];
+    for (const idVar of idVariants) {
+      if (supCfg.type === "smm_panel") {
+        checkUrls.push(`${checkBase}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(idVar)}`);
+      } else {
+        checkUrls.push(`${checkBase}/${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${checkBase}?order_id=${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${checkBase}?id=${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${baseOrigin}/client/api/order/${encodeURIComponent(idVar)}`);
+        checkUrls.push(`${baseOrigin}/client/api/orders/${encodeURIComponent(idVar)}`);
+      }
+    }
+
+    for (const checkTarget of checkUrls) {
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
+      const raw = await res.text();
+      let data = {};
+      try { data = JSON.parse(raw); } catch (e) {}
+
+      const statusVal =
+        data?.data?.status ||
+        data?.data?.order_status ||
+        data?.data?.state ||
+        data?.status ||
+        data?.order_status ||
+        data?.state ||
+        data?.result?.status;
+
+      if (res.ok && isAcceptedStatusValue(statusVal)) {
+        return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
 async function syncOrdersStatusFromSupplier(ordersList = []) {
   if (!Array.isArray(ordersList) || !ordersList.length) return ordersList;
-  const supCfg = getActiveSupplierConfig();
-  const token = String((supCfg && supCfg.token) || safeGetDB("supplier_api_key", "") || "").trim();
-  if (!token || !supCfg || !supCfg.checkUrl || typeof SUPPLIER_WORKER_URL !== "string") {
-    return ordersList;
-  }
-
   let changed = false;
   const updated = await Promise.all(ordersList.map(async (ord) => {
-    const supOrdId = String(ord?.supplierOrderId || "").trim();
-    if (!supOrdId || supOrdId.startsWith("ord_") || supOrdId.includes("-")) return ord;
     if (String(ord.status || "").includes("مقبول")) return ord;
-
-    try {
-      const cleanId = supOrdId.replace(/^ID_/i, "");
-      const checkUrls = supCfg.type === "smm_panel"
-        ? [`${supCfg.checkUrl}?key=${encodeURIComponent(token)}&action=status&order=${encodeURIComponent(cleanId)}`]
-        : [
-            `${supCfg.checkUrl}/${encodeURIComponent(cleanId)}`,
-            `${supCfg.checkUrl}?order_id=${encodeURIComponent(cleanId)}`,
-            `${supCfg.checkUrl}?id=${encodeURIComponent(cleanId)}`
-          ];
-
-      for (const checkTarget of checkUrls) {
-        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkTarget)}&token=${encodeURIComponent(token)}`);
-        const raw = await res.text();
-        let data = {};
-        try { data = JSON.parse(raw); } catch (e) {}
-
-        const rawStatus = String(
-          data?.data?.status ||
-          data?.data?.order_status ||
-          data?.status ||
-          data?.order_status ||
-          data?.state ||
-          ""
-        ).toLowerCase();
-
-        if (
-          rawStatus.includes("accept") ||
-          rawStatus.includes("complet") ||
-          rawStatus.includes("approv") ||
-          rawStatus.includes("success") ||
-          rawStatus.includes("مقبول") ||
-          rawStatus.includes("مكتمل")
-        ) {
-          changed = true;
-          return { ...ord, status: "مقبول ✓" };
-        }
-      }
-    } catch (e) {}
+    const accepted = await querySupplierOrderStatus(ord);
+    if (accepted) {
+      changed = true;
+      return { ...ord, status: "مقبول ✓" };
+    }
     return ord;
   }));
 
   if (changed) {
-    const allOrders = safeGetDB("orders", []);
+    const allOrders = getDB("orders", []);
     if (Array.isArray(allOrders)) {
       const mapById = new Map(updated.map(u => [String(u.id), u]));
       const merged = allOrders.map(o => mapById.get(String(o.id)) || o);
-      safeSetDB("orders", merged);
+      setDB("orders", merged);
     }
   }
   return updated;
 }
 
 function cleanupExpiredOrders24h() {
-  const orders = safeGetDB("orders", []);
+  const orders = getDB("orders", []);
   if (!Array.isArray(orders) || orders.length === 0) return [];
   const now = Date.now();
   const freshOrders = orders.filter(o => {
@@ -670,7 +335,7 @@ function cleanupExpiredOrders24h() {
     return (now - createdTime) < TWENTY_FOUR_HOURS_MS;
   });
   if (freshOrders.length !== orders.length) {
-    safeSetDB("orders", freshOrders);
+    setDB("orders", freshOrders);
   }
   return freshOrders;
 }
@@ -701,7 +366,6 @@ document.addEventListener("DOMContentLoaded", () => {
   try { updateUserUI(); } catch (e) {}
   try { initSavedTheme(); } catch (e) {}
   try { checkIncomingNotifications(); } catch (e) {}
-  try { syncUsersFromWorker(); } catch (e) {}
   if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
   if (typeof checkAuthGate === "function") checkAuthGate();
 });
@@ -721,10 +385,10 @@ function isNotificationForUser(notif, user) {
 }
 
 function checkIncomingNotifications() {
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
   if (!currentUser) return;
-  const notifications = safeGetDB("user_notifications", []);
+  const notifications = getDB("user_notifications", []);
   const myUnread = notifications.filter(n => isNotificationForUser(n, currentUser) && !n.read);
   if (lastNotifCount !== -1 && myUnread.length > lastNotifCount) {
     const newest = myUnread[0];
@@ -736,8 +400,8 @@ function checkIncomingNotifications() {
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
-  const globalPercent = Number(safeGetDB("global_profit_percent", 0));
-  const categoryOffers = safeGetDB("category_profit_percents", {});
+  const globalPercent = Number(getDB("global_profit_percent", 0));
+  const categoryOffers = getDB("category_profit_percents", {});
   let appliedPercent = globalPercent;
   if (product.categoryId && categoryOffers[product.categoryId] !== undefined && categoryOffers[product.categoryId] !== "") {
     appliedPercent = Number(categoryOffers[product.categoryId]);
@@ -751,7 +415,7 @@ function calculateProductFinalPrice(product) {
 function toggleDisplayCurrency(e) {
   if (e) e.stopPropagation();
   displayCurrency = (displayCurrency === "USD") ? "SYP" : "USD";
-  safeSetDB("display_currency", displayCurrency);
+  setDB("display_currency", displayCurrency);
   updateUserUI();
   if (typeof onPackageSelectChange === "function") onPackageSelectChange(true);
 }
@@ -762,7 +426,7 @@ function formatStoreAmount(usdAmount) {
 }
 
 function initSavedTheme() {
-  const savedTheme = safeGetDB("site_theme", "dark");
+  const savedTheme = getDB("site_theme", "dark");
   const icon = document.getElementById("theme-icon");
   const label = document.getElementById("theme-status-label");
   const isLight = savedTheme === "light";
@@ -773,16 +437,44 @@ function initSavedTheme() {
 }
 
 function toggleTheme() {
-  safeSetDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
+  setDB("site_theme", document.body.classList.contains("dark-drawer") ? "light" : "dark");
   initSavedTheme();
 }
-function showOrderDetailsModal(orderId) {
-  const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
+
+function renderOrdersModalContent(bodyEl, stats, orders) {
+  if (!bodyEl) return;
+  bodyEl.innerHTML = `
+    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
+      <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
+      <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
+    </div>
+  ` + (orders.length ? orders.map(o => {
+    const isAccepted = String(o.status || "").includes("مقبول");
+    return `
+      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
+        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
+        <div style="font-size:0.78rem;color:${isAccepted ? "#10b981" : "#94a3b8"};margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
+        <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
+      </div>
+    `;
+  }).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+}
+
+async function showOrderDetailsModal(orderId) {
+  let ordersAll = cleanupExpiredOrders24h();
+  let order = ordersAll.find(o => String(o.id) === String(orderId));
   if (!order) return;
+
+  const synced = await syncOrdersStatusFromSupplier([order]);
+  if (synced && synced[0]) {
+    order = synced[0];
+  }
+
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
   const createdMs = Number(order.timestamp || Date.now());
   const remainingHrs = Math.max(0, Math.ceil((TWENTY_FOUR_HOURS_MS - (Date.now() - createdMs)) / (1000 * 60 * 60)));
+  const isAccepted = String(order.status || "").includes("مقبول");
 
   titleEl.innerText = "تفاصيل الطلب";
   bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
@@ -790,7 +482,7 @@ function showOrderDetailsModal(orderId) {
     <p><strong>الكمية:</strong> ${order.qty || 1}</p>
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
-    <p><strong>الحالة:</strong> ${order.status}</p>
+    <p><strong>الحالة:</strong> <span style="color:${isAccepted ? "#10b981" : "#f8fafc"};">${order.status}</span></p>
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
@@ -801,29 +493,25 @@ async function openFeatureModal(type) {
   toggleSidebar(false);
   const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
   if (!modal || !titleEl || !bodyEl) return;
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
 
   if (type === "orders") {
     titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
     const stats = getUserDailyOrdersStats(currentUser);
     let orders = stats.userOrders;
-    orders = await syncOrdersStatusFromSupplier(orders);
-    bodyEl.innerHTML = `
-      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
-        <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
-        <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
-      </div>
-    ` + (orders.length ? orders.map(o => `
-      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
-        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
-        <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
-        <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
-      </div>
-    `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+    renderOrdersModalContent(bodyEl, stats, orders);
+    modal.classList.remove("hidden");
+
+    const syncedOrders = await syncOrdersStatusFromSupplier(orders);
+    const hasStatusChange = syncedOrders.some((o, i) => o.status !== orders[i]?.status);
+    if (hasStatusChange) {
+      renderOrdersModalContent(bodyEl, stats, syncedOrders);
+    }
+    return;
   } else if (type === "notifications") {
     titleEl.innerText = "الإشعارات";
-    const allNotifs = safeGetDB("user_notifications", []);
+    const allNotifs = getDB("user_notifications", []);
     const myNotifs = currentUser ? allNotifs.filter(n => isNotificationForUser(n, currentUser)) : [];
     bodyEl.innerHTML = myNotifs.length
       ? myNotifs.map(n => `<div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;"><strong style="color:#38bdf8;">${n.title}</strong><p style="font-size:0.82rem;margin-top:4px;">${n.message}</p></div>`).join("")
@@ -844,23 +532,22 @@ function closeFeatureModal() { document.getElementById("feature-modal")?.classLi
 
 function checkMaintenanceGate() {
   const modal = document.getElementById("maintenance-modal");
-  const users = safeGetDB("users", []);
-  if (modal) modal.classList.toggle("hidden", !(safeGetDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
+  const users = getDB("users", []);
+  if (modal) modal.classList.toggle("hidden", !(getDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
 }
 
 function loadSiteSettings() {
-  const s = getEffectiveSiteSettings();
-  const defBanner = FALLBACK_SITE_SETTINGS.banners[0];
+  const def = ["https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"];
+  const s = getDB("site_settings", { name: "Mohannad kard", logo: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=100&q=80", banners: def, whatsapp: "0957455972" });
   if (document.getElementById("site-logo") && s.logo) document.getElementById("site-logo").src = s.logo;
   if (document.getElementById("site-title")) document.getElementById("site-title").innerText = s.name || s.siteName || "Mohannad kard";
-  const banners = (s.banners && s.banners.length) ? s.banners : [defBanner];
+  const banners = (s.banners && s.banners.length) ? s.banners : def;
   const imgEl = document.getElementById("main-banner-img");
-  if (imgEl) {
-    const srcToUse = banners[0] || defBanner;
+  if (imgEl && banners[0]) {
     imgEl.onerror = function () {
-      if (this.src !== defBanner) this.src = defBanner;
+      if (this.src !== def[0]) this.src = def[0];
     };
-    imgEl.src = srcToUse;
+    imgEl.src = banners[0];
   }
 
   const waNum = getAdminWhatsAppNumber();
@@ -871,22 +558,22 @@ function loadSiteSettings() {
 }
 
 function handleBannerClick() {
-  const channelUrl = safeGetDB("whatsapp_channel_link", "") || (getEffectiveSiteSettings().whatsappChannel || "");
+  const channelUrl = getDB("whatsapp_channel_link", "") || (getDB("site_settings", {}).whatsappChannel || "");
   if (channelUrl && channelUrl.startsWith("http")) window.open(channelUrl, "_blank");
 }
 
 function promptChangeUserAvatar() {
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   const url = prompt("ضع رابط صورتك الشخصية:");
-  if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
+  if (url && users[0]) { users[0].avatar = url.trim(); setDB("users", users); updateUserUI(); }
 }
 
 function openDepositModal() {
   toggleSidebar(false);
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  let methods = safeGetDB("depositMethods", fallback);
+  let methods = getDB("depositMethods", fallback);
   if (!Array.isArray(methods) || !methods.length) methods = fallback;
   if (methods.length) {
     if (!activeDepositMethod) activeDepositMethod = methods[0];
@@ -901,7 +588,7 @@ function openDepositModal() {
 
 function selectDepositMethod(id) {
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const found = safeGetDB("depositMethods", fallback).find(m => m.id === id);
+  const found = getDB("depositMethods", fallback).find(m => m.id === id);
   if (found) { activeDepositMethod = found; openDepositModal(); }
 }
 
@@ -921,7 +608,7 @@ function onDepositFileChosen(e) {
 
 async function handleDepositSubmit(e) {
   e.preventDefault();
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   const currentUser = users[0] || {};
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
   const sender = document.getElementById("deposit-sender-info").value.trim();
@@ -930,7 +617,7 @@ async function handleDepositSubmit(e) {
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
   const methodName = activeDepositMethod?.name || "شام كاش";
 
-  const reqs = safeGetDB("deposit_requests", []);
+  const reqs = getDB("deposit_requests", []);
   reqs.unshift({
     id: "dep_" + Date.now(),
     userName: currentUser.name || "زائر",
@@ -944,7 +631,7 @@ async function handleDepositSubmit(e) {
     date: new Date().toLocaleString("ar-SY"),
     status: "معلق"
   });
-  safeSetDB("deposit_requests", reqs);
+  setDB("deposit_requests", reqs);
 
   try {
     await fetch(SUPPLIER_WORKER_URL, {
@@ -965,16 +652,17 @@ async function handleDepositSubmit(e) {
 function renderCategories(filterText = "") {
   const container = document.getElementById("categories-container");
   if (!container) return;
-  const cats = getEffectiveCategories();
+  const cats = getDB("categories", []);
   const q = (filterText || "").trim().toLowerCase();
   const mainCats = (Array.isArray(cats) ? cats : []).filter(c => c && !c.parentId && c.name && c.name.toLowerCase().includes(q));
   container.innerHTML = "";
+  const defImg = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
   mainCats.forEach(cat => {
     const item = document.createElement("div");
     item.className = "cat-app-item";
     item.onclick = () => openCategory(cat.id, cat.name, cat.image, null);
-    const imgSrc = (cat.image && cat.image.trim().length > 10) ? cat.image : DEFAULT_SERVICE_IMAGE;
-    item.innerHTML = `<div class="cat-app-avatar"><img src="${imgSrc}" alt="${cat.name}" onerror="this.onerror=null;this.src='${DEFAULT_SERVICE_IMAGE}'"></div><span class="cat-app-label">${cat.name}</span>`;
+    const imgSrc = (cat.image && cat.image.trim().length > 10) ? cat.image : defImg;
+    item.innerHTML = `<div class="cat-app-avatar"><img src="${imgSrc}" alt="${cat.name}" onerror="this.src='${defImg}'"></div><span class="cat-app-label">${cat.name}</span>`;
     container.appendChild(item);
   });
 }
@@ -982,25 +670,21 @@ function renderCategories(filterText = "") {
 function filterCategories() { renderCategories(document.getElementById("category-search")?.value.trim() || ""); }
 
 function openCategory(catId, catName, catImage, parentInfo = null) {
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
-  if (isUserBanned(users[0])) { alert("⛔ هذا الحساب محظور من استخدام المتجر."); return; }
   currentParentCategory = parentInfo;
   document.getElementById("categories-container")?.classList.add("hidden");
   document.querySelector(".search-pill-box")?.classList.add("hidden");
   document.getElementById("products-view")?.classList.remove("hidden");
   document.getElementById("current-category-title").innerText = catName;
   const container = document.getElementById("products-container");
-  const defImg = (catImage && catImage.trim().length > 10) ? catImage : DEFAULT_SERVICE_IMAGE;
+  const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
-  const allCats = getEffectiveCategories();
+  const allCats = getDB("categories", []);
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
     container.className = "categories-app-grid";
-    container.innerHTML = subs.map(s => {
-      const subImg = (s.image && String(s.image).trim().length > 10) ? s.image : defImg;
-      return `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${subImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${subImg}" onerror="this.onerror=null;this.src='${DEFAULT_SERVICE_IMAGE}'"></div><span class="cat-app-label">${s.name}</span></div>`;
-    }).join("");
+    container.innerHTML = subs.map(s => `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${s.image || defImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${s.image || defImg}"></div><span class="cat-app-label">${s.name}</span></div>`).join("");
     return;
   }
 
@@ -1030,7 +714,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  const catProducts = (getEffectiveProducts() || []).filter(p => p.categoryId === catId);
+  const catProducts = (getDB("products", []) || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
     container.innerHTML = `<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
@@ -1044,7 +728,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   });
 
   container.className = "service-order-wrapper";
-  container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}" onerror="this.onerror=null;this.src='${DEFAULT_SERVICE_IMAGE}'"></div><h2 class="service-title-text">${catName}</h2></div>
+  container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
     <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
       <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
       <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
@@ -1066,11 +750,10 @@ function onPackageSelectChange() {
 
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
-  const users = safeGetDB("users", []);
+  const users = getDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
-  if (isUserBanned(users[0])) { alert("⛔ هذا الحساب محظور من استخدام المتجر."); return; }
   const prodId = document.getElementById("srv-package-select")?.value;
-  const allProducts = getEffectiveProducts() || [];
+  const allProducts = getDB("products", []) || [];
   const product = allProducts.find(p => p.id === prodId);
   if (!product) return;
 
@@ -1094,7 +777,7 @@ async function handleServiceOrder(e, catId, catName) {
   }
 
   users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
-  safeSetDB("users", users);
+  setDB("users", users);
 
   const nowTs = Date.now();
   const orders = cleanupExpiredOrders24h();
@@ -1112,7 +795,7 @@ async function handleServiceOrder(e, catId, catName) {
     date: new Date(nowTs).toLocaleString("ar-SY"),
     status: supResult.status
   });
-  safeSetDB("orders", orders);
+  setDB("orders", orders);
 
   if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
   updateUserUI();
@@ -1128,11 +811,10 @@ function backToCategories() {
 }
 
 function updateUserUI() {
-  const users = safeGetDB("users", []);
-  const rawUser = (Array.isArray(users) && users[0] && users[0].name !== "زائر") ? users[0] : null;
-  const user = (rawUser && !isUserBanned(rawUser))
-    ? rawUser
-    : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: DEFAULT_USER_AVATAR };
+  const users = getDB("users", []);
+  const user = (Array.isArray(users) && users[0] && users[0].name !== "زائر")
+    ? users[0]
+    : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" };
   const balUSD = Number(user.balanceUSD || 0);
   const balSYP = (balUSD * STORE_EXCHANGE_RATE).toFixed(2);
   const hBal = document.getElementById("header-balance-usd");
@@ -1143,7 +825,7 @@ function updateUserUI() {
   if (document.getElementById("side-user-email")) document.getElementById("side-user-email").innerText = user.email || "";
   if (document.getElementById("side-user-rank")) document.getElementById("side-user-rank").innerText = user.role || "عضو";
   if (document.getElementById("header-user-rank")) document.getElementById("header-user-rank").innerText = user.role || "عضو";
-  if (document.getElementById("drawer-avatar")) document.getElementById("drawer-avatar").src = user.avatar || DEFAULT_USER_AVATAR;
+  if (document.getElementById("drawer-avatar")) document.getElementById("drawer-avatar").src = user.avatar || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80";
   const waLabel = document.getElementById("user-whatsapp-label");
   if (waLabel) waLabel.innerText = user.phone ? `واتساب: ${user.phone}` : "إضافة / تغيير رقم واتساب";
   const adminLink = document.getElementById("admin-panel-link");
@@ -1163,14 +845,31 @@ function toggleSidebar(force) {
 // بطاقتا رصيد سيريتيل (43 باقة) و رصيد MTN (51 باقة) + حساب نسبة الربح
 // ==========================================
 
+function getBalDB(key, fallback = null) {
+  try {
+    if (typeof getDB === "function") return getDB(key, fallback);
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+function setBalDB(key, value) {
+  try {
+    if (typeof setDB === "function") return setDB(key, value);
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (e) {}
+}
+
 function getBalProfitPrice(pkg) {
   if (!pkg) return 0;
   if (typeof calculateProductFinalPrice === "function") {
     return Number(calculateProductFinalPrice(pkg) || 0);
   }
   const base = Number(pkg.supplierPriceUSD !== undefined ? pkg.supplierPriceUSD : (pkg.priceUSD || 0));
-  let pct = parseFloat(safeGetDB("global_profit_percent", 0)) || 0;
-  const catOffers = safeGetDB("category_profit_percents", {}) || {};
+  let pct = parseFloat(getBalDB("global_profit_percent", 0)) || 0;
+  const catOffers = getBalDB("category_profit_percents", {}) || {};
   if (pkg.categoryId && catOffers[pkg.categoryId] !== undefined && catOffers[pkg.categoryId] !== "") {
     const cPct = parseFloat(catOffers[pkg.categoryId]);
     if (!isNaN(cPct)) pct = cPct;
@@ -1179,7 +878,7 @@ function getBalProfitPrice(pkg) {
 }
 
 function getBalRateSYP() {
-  const methods = safeGetDB("depositMethods", []);
+  const methods = getBalDB("depositMethods", []);
   if (Array.isArray(methods)) {
     const m = methods.find(item => item && Number(item.rate) > 0);
     if (m) return Number(m.rate);
@@ -1192,7 +891,7 @@ function buildBalancePackageList(provider = "syriatel", catId = "cat_syriatel_ba
   const list = isMtn ? MTN_BALANCE_PACKAGES : SYRIATEL_BALANCE_PACKAGES;
   const unitPrice = isMtn ? MTN_UNIT_PRICE_USD : SYRIATEL_UNIT_PRICE_USD;
   const prefix = isMtn ? "mtn_pkg" : "syr_pkg";
-  const existingProds = safeGetDB("products", []) || [];
+  const existingProds = getBalDB("products", []) || [];
   const existingMap = new Map(
     existingProds
       .filter(p => p && p.categoryId === catId && p.isBalancePackage)
@@ -1306,7 +1005,7 @@ async function onShamsBalanceBuy(catId) {
   const optVal = sel?.options?.[sel.selectedIndex]?.getAttribute("data-val");
 
   const pkgs = buildBalancePackageList(provider, resolvedCatId);
-  let pkg = pkgs.find(p => p.id === prodId) || (safeGetDB("products", []) || []).find(p => p && p.id === prodId);
+  let pkg = pkgs.find(p => p.id === prodId) || (getBalDB("products", []) || []).find(p => p && p.id === prodId);
 
   if (!pkg && optVal) {
     const numVal = Number(optVal);
@@ -1330,14 +1029,10 @@ async function onShamsBalanceBuy(catId) {
 
   const finalPrice = getBalProfitPrice(pkg);
   const selectedQty = Number(pkg.packageValue || optVal || 1);
-  const users = safeGetDB("users", []);
+  const users = getBalDB("users", []);
   const activeUser = Array.isArray(users) && users[0] ? users[0] : null;
   if (!activeUser || !activeUser.name || activeUser.name === "زائر") {
     if (typeof openAuthModal === "function") openAuthModal(false);
-    return;
-  }
-  if (isUserBanned(activeUser)) {
-    alert("⛔ هذا الحساب محظور من استخدام المتجر.");
     return;
   }
 
@@ -1361,9 +1056,9 @@ async function onShamsBalanceBuy(catId) {
   const nextBal = Number((curBal - finalPrice).toFixed(3));
   activeUser.balanceUSD = nextBal;
   activeUser.balance = nextBal;
-  safeSetDB("users", [activeUser]);
+  setBalDB("users", [activeUser]);
 
-  const regObj = safeGetDB("cloud_users_registry", {}) || {};
+  const regObj = getBalDB("cloud_users_registry", {}) || {};
   Object.keys(regObj).forEach(k => {
     const u = regObj[k];
     if (u && ((activeUser.email && u.email === activeUser.email) || (activeUser.name && u.name === activeUser.name))) {
@@ -1371,10 +1066,10 @@ async function onShamsBalanceBuy(catId) {
       u.balance = nextBal;
     }
   });
-  safeSetDB("cloud_users_registry", regObj);
+  setBalDB("cloud_users_registry", regObj);
 
   const nowTs = Date.now();
-  const orders = safeGetDB("orders", []) || [];
+  const orders = getBalDB("orders", []) || [];
   orders.unshift({
     id: "ord_" + nowTs,
     timestamp: nowTs,
@@ -1389,9 +1084,8 @@ async function onShamsBalanceBuy(catId) {
     status: supResult.status,
     date: new Date(nowTs).toLocaleString("ar-SY")
   });
-  safeSetDB("orders", orders);
+  setBalDB("orders", orders);
 
   if (typeof updateUserUI === "function") updateUserUI();
   if (document.getElementById("msh-bal-phone")) document.getElementById("msh-bal-phone").value = "";
-  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} بنجاح! (رقم المورد: ${supResult.supplierOrderId})`);
-}
+  alert(`✅ تم إرسال طلب شحن الرصيد للرقم ${phone} ب
