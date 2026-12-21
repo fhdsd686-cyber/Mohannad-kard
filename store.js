@@ -840,3 +840,81 @@ function toggleSidebar(force) {
     } catch (e) {}
   };
 })();
+// --- فرض التطابق التام بين الأقسام في الواجهة ولوحة الإدارة + تحديث KV عند الحذف ---
+(function enforceStrictCategoriesSync() {
+  const WORKER_ENDPOINT = "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  let lastPushTime = 0;
+
+  async function pushExactCategoriesState(cats) {
+    try {
+      lastPushTime = Date.now();
+      const prods = safeGetDB("products", []) || [];
+      await fetch(WORKER_ENDPOINT, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "sync_catalog",
+          categories: Array.isArray(cats) ? cats : [],
+          products: Array.isArray(prods) ? prods : []
+        })
+      });
+    } catch (e) {}
+  }
+
+  // عند استدعاء setDB("categories", ...) يتم حفظها وإرسالها فوراً إلى الـ Worker
+  if (typeof window.setDB === "function" && !window.__strictCatSetDB) {
+    const prevSetDB = window.setDB;
+    window.__strictCatSetDB = true;
+    window.setDB = function (key, val) {
+      prevSetDB.apply(this, arguments);
+      if (key === "categories") {
+        pushExactCategoriesState(Array.isArray(val) ? val : []);
+      }
+    };
+  }
+
+  // تحديث الجلب من الـ Worker ليتطابق مع قائمة KV الفعلية دون إعادة أقسام محذوفة
+  window.pullCatalogAndSettingsFromWorker = async function () {
+    if (Date.now() - lastPushTime < 1500) return;
+    try {
+      const res = await fetch(`${WORKER_ENDPOINT}/?action=catalog`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+
+      if (Array.isArray(data?.categories)) {
+        safeSetDB("categories", data.categories);
+      }
+      if (Array.isArray(data?.products)) {
+        safeSetDB("products", data.products);
+      }
+      if (data?.settings && typeof data.settings === "object") {
+        const localSettings = safeGetDB("site_settings", {}) || {};
+        const mergedSettings = { ...localSettings, ...data.settings };
+        if (Array.isArray(data.settings.banners) && data.settings.banners.length > 0) {
+          mergedSettings.banners = data.settings.banners;
+        }
+        safeSetDB("site_settings", mergedSettings);
+        if (typeof loadSiteSettings === "function") {
+          loadSiteSettings();
+        }
+      }
+
+      if (typeof renderCategories === "function") {
+        const prodView = document.getElementById("products-view");
+        if (!prodView || prodView.classList.contains("hidden")) {
+          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
+        }
+      }
+    } catch (e) {}
+  };
+
+  // دالة لمسح الأقسام من المتصفح ومن KV دفعة واحدة عند الحاجة
+  window.clearAllCategoriesEverywhere = async function () {
+    safeSetDB("categories", []);
+    if (typeof renderCategories === "function") renderCategories("");
+    await pushExactCategoriesState([]);
+  };
+})();
