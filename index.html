@@ -607,3 +607,90 @@
   <script src="admin.js?v=2026"></script>
 </body>
 </html>
+  <script>
+    (function ensureCategoriesRenderedInNewSession() {
+      const DEFAULT_CATS_BACKUP = [
+        {
+          id: "cat_syrian_balance",
+          name: "قسم خدمات الرصيد السوري",
+          image: "https://images.unsplash.com/photo-1556742049-0cfed4f6a45d?auto=format&fit=crop&w=300&q=80",
+          parentId: null
+        },
+        {
+          id: "cat_games",
+          name: "قسم شحن جميع الألعاب",
+          image: "https://images.unsplash.com/photo-1542751371-adc38448a05e?auto=format&fit=crop&w=300&q=80",
+          parentId: null
+        },
+        {
+          id: "cat_apps",
+          name: "قسم شحن التطبيقات",
+          image: "https://images.unsplash.com/photo-1611162617474-5b21e879e113?auto=format&fit=crop&w=300&q=80",
+          parentId: null
+        }
+      ];
+      const FALLBACK_IMG = "https://i.postimg.cc/YCDzdqRt/file-00000000c28481f4b4bf81599f27a985.png";
+
+      function renderBackupCategoriesIfEmpty() {
+        const container = document.getElementById("categories-container");
+        const prodView = document.getElementById("products-view");
+        if (!container) return;
+        if (prodView && !prodView.classList.contains("hidden")) return;
+
+        if (typeof renderCategories === "function") {
+          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
+        }
+
+        if (container.children.length === 0) {
+          let cats = [];
+          try {
+            if (typeof getEffectiveCategories === "function") {
+              cats = getEffectiveCategories();
+            } else {
+              const raw = localStorage.getItem("categories");
+              cats = raw ? JSON.parse(raw) : [];
+            }
+          } catch (e) {
+            cats = [];
+          }
+
+          if (!Array.isArray(cats) || cats.length === 0) {
+            cats = DEFAULT_CATS_BACKUP;
+            try {
+              if (!localStorage.getItem("categories")) {
+                localStorage.setItem("categories", JSON.stringify(cats));
+              }
+            } catch (e) {}
+          }
+
+          const mainCats = cats.filter(c => c && !c.parentId && c.name);
+          container.innerHTML = "";
+          mainCats.forEach(cat => {
+            const item = document.createElement("div");
+            item.className = "cat-app-item";
+            const safeName = String(cat.name).replace(/'/g, "\\'");
+            const imgSrc = (cat.image && String(cat.image).trim().length > 10) ? cat.image : FALLBACK_IMG;
+            item.onclick = () => {
+              if (typeof openCategory === "function") {
+                openCategory(cat.id, cat.name, imgSrc, null);
+              }
+            };
+            item.innerHTML = `
+              <div class="cat-app-avatar">
+                <img src="${imgSrc}" alt="${safeName}" onerror="this.onerror=null;this.src='${FALLBACK_IMG}'">
+              </div>
+              <span class="cat-app-label">${cat.name}</span>
+            `;
+            container.appendChild(item);
+          });
+        }
+      }
+
+      if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => setTimeout(renderBackupCategoriesIfEmpty, 250));
+      } else {
+        setTimeout(renderBackupCategoriesIfEmpty, 250);
+      }
+      window.addEventListener("load", () => setTimeout(renderBackupCategoriesIfEmpty, 500));
+    })();
+  </script>
