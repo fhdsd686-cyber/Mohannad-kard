@@ -680,3 +680,105 @@ function handleSiteSettingsUpdate(e) {
   if (typeof loadSiteSettings === "function") loadSiteSettings();
   alert("✅ تم حفظ إعدادات المتجر بنجاح.");
 }
+// --- إضافة نهاية ملف لوحة إدارة النظام: مزامنة المستخدمين والحظر والحذف مع Cloudflare Worker ---
+(function attachAdminWorkerSync() {
+  const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
+
+  async function fetchRemoteUsersSafely() {
+    try {
+      const res = await fetch(`${WORKER_URL}/?action=users`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Array.isArray(data?.users) ? data.users : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function sendAdminActionSafely(type, identifier) {
+    if (!identifier) return;
+    try {
+      await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type, identifier })
+      });
+    } catch (e) {}
+  }
+
+  function mergeWithLocalRegistry(remoteUsers) {
+    if (!Array.isArray(remoteUsers)) return;
+    try {
+      const current = typeof getAccountsRegistry === "function" ? getAccountsRegistry() : [];
+      const merged = typeof mergeUsersLists === "function"
+        ? mergeUsersLists(current, remoteUsers)
+        : remoteUsers;
+      if (typeof saveAccountsRegistry === "function") {
+        saveAccountsRegistry(merged);
+      }
+      return merged;
+    } catch (e) {
+      return remoteUsers;
+    }
+  }
+
+  async function refreshAdminUsersFromKV() {
+    const remoteUsers = await fetchRemoteUsersSafely();
+    if (!remoteUsers) return;
+    mergeWithLocalRegistry(remoteUsers);
+    if (typeof window.renderUsersTable === "function") {
+      try { window.renderUsersTable(); } catch (e) {}
+    }
+  }
+
+  if (typeof window.renderUsersTable === "function" && !window.__kvRenderWrapped) {
+    const originalRenderUsers = window.renderUsersTable;
+    window.__kvRenderWrapped = true;
+    window.renderUsersTable = function (...args) {
+      const result = originalRenderUsers.apply(this, args);
+      if (!window.__kvFetchingUsers) {
+        window.__kvFetchingUsers = true;
+        fetchRemoteUsersSafely()
+          .then((remoteUsers) => {
+            if (Array.isArray(remoteUsers)) {
+              mergeWithLocalRegistry(remoteUsers);
+              originalRenderUsers.apply(this, args);
+            }
+          })
+          .finally(() => {
+            window.__kvFetchingUsers = false;
+          });
+      }
+      return result;
+    };
+  }
+
+  if (typeof window.banUser === "function" && !window.__kvBanWrapped) {
+    const originalBanUser = window.banUser;
+    window.__kvBanWrapped = true;
+    window.banUser = async function (identifier, ...rest) {
+      const res = await originalBanUser.apply(this, [identifier, ...rest]);
+      await sendAdminActionSafely("ban_user", identifier);
+      await refreshAdminUsersFromKV();
+      return res;
+    };
+  }
+
+  if (typeof window.deleteUser === "function" && !window.__kvDeleteWrapped) {
+    const originalDeleteUser = window.deleteUser;
+    window.__kvDeleteWrapped = true;
+    window.deleteUser = async function (identifier, ...rest) {
+      const res = await originalDeleteUser.apply(this, [identifier, ...rest]);
+      await sendAdminActionSafely("delete_user", identifier);
+      await refreshAdminUsersFromKV();
+      return res;
+    };
+  }
+
+  setTimeout(() => {
+    refreshAdminUsersFromKV();
+  }, 500);
+})();
