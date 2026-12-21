@@ -763,3 +763,80 @@ function toggleSidebar(force) {
     setTimeout(pullCatalogAndSettingsFromWorker, 250);
   }
 })();
+// --- تحديث مزامنة الحذف والإضافة للأقسام والمنتجات مع Worker ---
+(function syncDeletionsAndUpdatesCleanly() {
+  const SYNC_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  let lastLocalCatalogPushAt = 0;
+
+  async function pushExactCatalogToWorker(cats, prods) {
+    try {
+      lastLocalCatalogPushAt = Date.now();
+      await fetch(SYNC_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "sync_catalog",
+          categories: Array.isArray(cats) ? cats : [],
+          products: Array.isArray(prods) ? prods : []
+        })
+      });
+    } catch (e) {}
+  }
+
+  if (typeof window.setDB === "function" && !window.__exactCatalogSetDB) {
+    const prevSetDB = window.setDB;
+    window.__exactCatalogSetDB = true;
+    window.setDB = function (key, val) {
+      prevSetDB.apply(this, arguments);
+      if (key === "categories") {
+        const currentProds = safeGetDB("products", []) || [];
+        pushExactCatalogToWorker(Array.isArray(val) ? val : [], currentProds);
+      } else if (key === "products") {
+        const currentCats = safeGetDB("categories", []) || [];
+        pushExactCatalogToWorker(currentCats, Array.isArray(val) ? val : []);
+      }
+    };
+  }
+
+  window.pullCatalogAndSettingsFromWorker = async function () {
+    if (Date.now() - lastLocalCatalogPushAt < 1500) return;
+    try {
+      const res = await fetch(`${SYNC_URL}/?action=catalog`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+
+      const hasRemoteCats = Array.isArray(data?.categories);
+      const hasRemoteProds = Array.isArray(data?.products);
+      const remoteSettings = data?.settings;
+
+      if (hasRemoteCats) {
+        safeSetDB("categories", data.categories);
+      }
+      if (hasRemoteProds) {
+        safeSetDB("products", data.products);
+      }
+
+      if (remoteSettings && typeof remoteSettings === "object") {
+        const localSettings = safeGetDB("site_settings", {}) || {};
+        const mergedSettings = { ...localSettings, ...remoteSettings };
+        if (Array.isArray(remoteSettings.banners) && remoteSettings.banners.length > 0) {
+          mergedSettings.banners = remoteSettings.banners;
+        }
+        safeSetDB("site_settings", mergedSettings);
+        if (typeof loadSiteSettings === "function") {
+          loadSiteSettings();
+        }
+      }
+
+      if (typeof renderCategories === "function") {
+        const prodView = document.getElementById("products-view");
+        if (!prodView || prodView.classList.contains("hidden")) {
+          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
+        }
+      }
+    } catch (e) {}
+  };
+})();
