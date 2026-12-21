@@ -1,4 +1,4 @@
-// --- store.js (عرض الأقسام المضافة من الإدارة + مزامنة الأقسام والمنتجات والإعلان عبر Worker) ---
+// --- store.js (النسخة الكاملة النظيفة + مزامنة الأقسام والمنتجات والإعلان مع mk_v2_ و Worker) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -12,6 +12,7 @@ let lastNotifCount = -1;
 const SUPPLIER_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 const DEFAULT_SUPPLIER_BASE = "https://api.shams4store.com";
 const DEFAULT_SUPPLIER_TOKEN = "";
+const STORE_DB_PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
 
 function safeGetDB(key, fallback) {
   try {
@@ -19,7 +20,7 @@ function safeGetDB(key, fallback) {
       const val = getDB(key, fallback);
       return val !== undefined && val !== null ? val : fallback;
     }
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(STORE_DB_PREFIX + key);
     return raw ? JSON.parse(raw) : fallback;
   } catch (e) {
     return fallback;
@@ -32,7 +33,7 @@ function safeSetDB(key, val) {
       setDB(key, val);
       return;
     }
-    localStorage.setItem(key, JSON.stringify(val));
+    localStorage.setItem(STORE_DB_PREFIX + key, JSON.stringify(val));
   } catch (e) {}
 }
 
@@ -636,31 +637,23 @@ function toggleSidebar(force) {
 }
 
 // ==========================================
-// مزامنة الأقسام والمنتجات والإعلان عبر Cloudflare Worker
+// مزامنة الأقسام والمنتجات والإعلان مع mk_v2_ و Cloudflare Worker
 // ==========================================
-(function attachStoreCatalogAndBannerWorkerSync() {
-  let isPushingCatalog = false;
-  let isPushingSettings = false;
+(function syncStoreCatalogWithPrefix() {
+  const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  const PREFIX = STORE_DB_PREFIX;
+  let lastCatalogPush = 0;
 
-  function mergeByKey(localArr, remoteArr) {
-    const map = new Map();
-    const put = (item) => {
-      if (!item || typeof item !== "object") return;
-      const key = String(item.id || item.name || "").trim().toLowerCase();
-      if (!key) return;
-      const prev = map.get(key) || {};
-      map.set(key, { ...prev, ...item });
-    };
-    (Array.isArray(remoteArr) ? remoteArr : []).forEach(put);
-    (Array.isArray(localArr) ? localArr : []).forEach(put);
-    return Array.from(map.values());
+  function writePrefixed(key, value) {
+    try {
+      localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    } catch (e) {}
   }
 
-  async function pushCatalogToWorker(categories, products) {
-    if (isPushingCatalog) return;
-    isPushingCatalog = true;
+  async function sendCatalogToWorker(categories, products) {
     try {
-      await fetch(SUPPLIER_WORKER_URL, {
+      lastCatalogPush = Date.now();
+      await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -670,16 +663,12 @@ function toggleSidebar(force) {
         })
       });
     } catch (e) {}
-    finally {
-      isPushingCatalog = false;
-    }
   }
 
-  async function pushSettingsToWorker(settingsObj) {
-    if (isPushingSettings || !settingsObj || typeof settingsObj !== "object") return;
-    isPushingSettings = true;
+  async function sendSettingsToWorker(settingsObj) {
+    if (!settingsObj || typeof settingsObj !== "object") return;
     try {
-      await fetch(SUPPLIER_WORKER_URL, {
+      await fetch(WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -688,196 +677,29 @@ function toggleSidebar(force) {
         })
       });
     } catch (e) {}
-    finally {
-      isPushingSettings = false;
-    }
   }
 
-  async function pullCatalogAndSettingsFromWorker() {
-    try {
-      const res = await fetch(`${SUPPLIER_WORKER_URL}/?action=catalog`, {
-        method: "GET",
-        cache: "no-store"
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-
-      const remoteCats = Array.isArray(data?.categories) ? data.categories : [];
-      const remoteProds = Array.isArray(data?.products) ? data.products : [];
-      const remoteSettings = data?.settings;
-
-      const localCats = safeGetDB("categories", []) || [];
-      const localProds = safeGetDB("products", []) || [];
-
-      const mergedCats = remoteCats.length ? mergeByKey(localCats, remoteCats) : localCats;
-      const mergedProds = remoteProds.length ? mergeByKey(localProds, remoteProds) : localProds;
-
-      if (mergedCats.length) safeSetDB("categories", mergedCats);
-      if (mergedProds.length) safeSetDB("products", mergedProds);
-
-      if (remoteSettings && typeof remoteSettings === "object") {
-        const localSettings = safeGetDB("site_settings", {}) || {};
-        const mergedSettings = { ...localSettings, ...remoteSettings };
-        if (Array.isArray(remoteSettings.banners) && remoteSettings.banners.length > 0) {
-          mergedSettings.banners = remoteSettings.banners;
-        }
-        safeSetDB("site_settings", mergedSettings);
-        if (typeof loadSiteSettings === "function") {
-          loadSiteSettings();
-        }
-      }
-
-      if (typeof renderCategories === "function") {
-        const prodView = document.getElementById("products-view");
-        if (!prodView || prodView.classList.contains("hidden")) {
-          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
-        }
-      }
-    } catch (e) {}
-  }
-
-  if (typeof window.setDB === "function" && !window.__storeSetDBWrapped) {
+  if (typeof window.setDB === "function" && !window.__mkCatalogSetDB) {
     const origSetDB = window.setDB;
-    window.__storeSetDBWrapped = true;
+    window.__mkCatalogSetDB = true;
     window.setDB = function (key, val) {
       origSetDB.apply(this, arguments);
-      if (key === "categories" || key === "products") {
-        const cats = key === "categories" ? val : (safeGetDB("categories", []) || []);
-        const prods = key === "products" ? val : (safeGetDB("products", []) || []);
-        if (Array.isArray(cats) && Array.isArray(prods)) {
-          pushCatalogToWorker(cats, prods);
-        }
-      } else if (key === "site_settings" && val && typeof val === "object") {
-        pushSettingsToWorker(val);
-      }
-    };
-  }
-
-  window.pullCatalogAndSettingsFromWorker = pullCatalogAndSettingsFromWorker;
-  window.pushCatalogToWorker = pushCatalogToWorker;
-  window.pushSettingsToWorker = pushSettingsToWorker;
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => setTimeout(pullCatalogAndSettingsFromWorker, 250));
-  } else {
-    setTimeout(pullCatalogAndSettingsFromWorker, 250);
-  }
-})();
-// --- تحديث مزامنة الحذف والإضافة للأقسام والمنتجات مع Worker ---
-(function syncDeletionsAndUpdatesCleanly() {
-  const SYNC_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
-  let lastLocalCatalogPushAt = 0;
-
-  async function pushExactCatalogToWorker(cats, prods) {
-    try {
-      lastLocalCatalogPushAt = Date.now();
-      await fetch(SYNC_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "sync_catalog",
-          categories: Array.isArray(cats) ? cats : [],
-          products: Array.isArray(prods) ? prods : []
-        })
-      });
-    } catch (e) {}
-  }
-
-  if (typeof window.setDB === "function" && !window.__exactCatalogSetDB) {
-    const prevSetDB = window.setDB;
-    window.__exactCatalogSetDB = true;
-    window.setDB = function (key, val) {
-      prevSetDB.apply(this, arguments);
       if (key === "categories") {
-        const currentProds = safeGetDB("products", []) || [];
-        pushExactCatalogToWorker(Array.isArray(val) ? val : [], currentProds);
+        const prods = safeGetDB("products", []);
+        sendCatalogToWorker(Array.isArray(val) ? val : [], Array.isArray(prods) ? prods : []);
       } else if (key === "products") {
-        const currentCats = safeGetDB("categories", []) || [];
-        pushExactCatalogToWorker(currentCats, Array.isArray(val) ? val : []);
+        const cats = safeGetDB("categories", []);
+        sendCatalogToWorker(Array.isArray(cats) ? cats : [], Array.isArray(val) ? val : []);
+      } else if (key === "site_settings" && val && typeof val === "object") {
+        sendSettingsToWorker(val);
       }
     };
   }
 
   window.pullCatalogAndSettingsFromWorker = async function () {
-    if (Date.now() - lastLocalCatalogPushAt < 1500) return;
+    if (Date.now() - lastCatalogPush < 1500) return;
     try {
-      const res = await fetch(`${SYNC_URL}/?action=catalog`, {
-        method: "GET",
-        cache: "no-store"
-      });
-      if (!res.ok) return;
-      const data = await res.json();
-
-      const hasRemoteCats = Array.isArray(data?.categories);
-      const hasRemoteProds = Array.isArray(data?.products);
-      const remoteSettings = data?.settings;
-
-      if (hasRemoteCats) {
-        safeSetDB("categories", data.categories);
-      }
-      if (hasRemoteProds) {
-        safeSetDB("products", data.products);
-      }
-
-      if (remoteSettings && typeof remoteSettings === "object") {
-        const localSettings = safeGetDB("site_settings", {}) || {};
-        const mergedSettings = { ...localSettings, ...remoteSettings };
-        if (Array.isArray(remoteSettings.banners) && remoteSettings.banners.length > 0) {
-          mergedSettings.banners = remoteSettings.banners;
-        }
-        safeSetDB("site_settings", mergedSettings);
-        if (typeof loadSiteSettings === "function") {
-          loadSiteSettings();
-        }
-      }
-
-      if (typeof renderCategories === "function") {
-        const prodView = document.getElementById("products-view");
-        if (!prodView || prodView.classList.contains("hidden")) {
-          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
-        }
-      }
-    } catch (e) {}
-  };
-})();
-// --- فرض التطابق التام بين الأقسام في الواجهة ولوحة الإدارة + تحديث KV عند الحذف ---
-(function enforceStrictCategoriesSync() {
-  const WORKER_ENDPOINT = "https://rapid-dew-4b71.fhdsd686.workers.dev";
-  let lastPushTime = 0;
-
-  async function pushExactCategoriesState(cats) {
-    try {
-      lastPushTime = Date.now();
-      const prods = safeGetDB("products", []) || [];
-      await fetch(WORKER_ENDPOINT, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "sync_catalog",
-          categories: Array.isArray(cats) ? cats : [],
-          products: Array.isArray(prods) ? prods : []
-        })
-      });
-    } catch (e) {}
-  }
-
-  // عند استدعاء setDB("categories", ...) يتم حفظها وإرسالها فوراً إلى الـ Worker
-  if (typeof window.setDB === "function" && !window.__strictCatSetDB) {
-    const prevSetDB = window.setDB;
-    window.__strictCatSetDB = true;
-    window.setDB = function (key, val) {
-      prevSetDB.apply(this, arguments);
-      if (key === "categories") {
-        pushExactCategoriesState(Array.isArray(val) ? val : []);
-      }
-    };
-  }
-
-  // تحديث الجلب من الـ Worker ليتطابق مع قائمة KV الفعلية دون إعادة أقسام محذوفة
-  window.pullCatalogAndSettingsFromWorker = async function () {
-    if (Date.now() - lastPushTime < 1500) return;
-    try {
-      const res = await fetch(`${WORKER_ENDPOINT}/?action=catalog`, {
+      const res = await fetch(`${WORKER_URL}/?action=catalog`, {
         method: "GET",
         cache: "no-store"
       });
@@ -885,21 +707,19 @@ function toggleSidebar(force) {
       const data = await res.json();
 
       if (Array.isArray(data?.categories)) {
-        safeSetDB("categories", data.categories);
+        writePrefixed("categories", data.categories);
       }
       if (Array.isArray(data?.products)) {
-        safeSetDB("products", data.products);
+        writePrefixed("products", data.products);
       }
       if (data?.settings && typeof data.settings === "object") {
-        const localSettings = safeGetDB("site_settings", {}) || {};
-        const mergedSettings = { ...localSettings, ...data.settings };
+        const curSettings = safeGetDB("site_settings", {}) || {};
+        const nextSettings = { ...curSettings, ...data.settings };
         if (Array.isArray(data.settings.banners) && data.settings.banners.length > 0) {
-          mergedSettings.banners = data.settings.banners;
+          nextSettings.banners = data.settings.banners;
         }
-        safeSetDB("site_settings", mergedSettings);
-        if (typeof loadSiteSettings === "function") {
-          loadSiteSettings();
-        }
+        writePrefixed("site_settings", nextSettings);
+        if (typeof loadSiteSettings === "function") loadSiteSettings();
       }
 
       if (typeof renderCategories === "function") {
@@ -911,10 +731,19 @@ function toggleSidebar(force) {
     } catch (e) {}
   };
 
-  // دالة لمسح الأقسام من المتصفح ومن KV دفعة واحدة عند الحاجة
-  window.clearAllCategoriesEverywhere = async function () {
-    safeSetDB("categories", []);
+  window.resetCategoriesClean = async function () {
+    try {
+      localStorage.removeItem("categories");
+      localStorage.removeItem(PREFIX + "categories");
+    } catch (e) {}
+    writePrefixed("categories", []);
     if (typeof renderCategories === "function") renderCategories("");
-    await pushExactCategoriesState([]);
+    await sendCatalogToWorker([], safeGetDB("products", []));
   };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(window.pullCatalogAndSettingsFromWorker, 200));
+  } else {
+    setTimeout(window.pullCatalogAndSettingsFromWorker, 200);
+  }
 })();
