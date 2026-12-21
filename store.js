@@ -611,3 +611,61 @@ function toggleSidebar(force) {
   drawer.classList.toggle("open", !isOpen);
   backdrop.classList.toggle("hidden", isOpen);
 }
+// --- إضافة نهاية ملف store.js: ضمان ظهور وتهيئة الأقسام والخدمات في التصفح المتخفي والأجهزة الجديدة ---
+(function ensureStorefrontInitializedForNewSessions() {
+  function hydrateStorefrontDataIfEmpty() {
+    try {
+      const savedCats = safeGetDB("categories", null);
+      if (!Array.isArray(savedCats) || savedCats.length === 0) {
+        if (Array.isArray(typeof FALLBACK_CATEGORIES !== "undefined" ? FALLBACK_CATEGORIES : null)) {
+          safeSetDB("categories", FALLBACK_CATEGORIES);
+        }
+      }
+
+      const savedProds = safeGetDB("products", null);
+      if (!Array.isArray(savedProds) || savedProds.length === 0) {
+        if (Array.isArray(typeof FALLBACK_PRODUCTS !== "undefined" ? FALLBACK_PRODUCTS : null)) {
+          safeSetDB("products", FALLBACK_PRODUCTS);
+        }
+      }
+
+      const savedSettings = safeGetDB("site_settings", null);
+      if (!savedSettings || typeof savedSettings !== "object") {
+        if (typeof FALLBACK_SITE_SETTINGS !== "undefined") {
+          safeSetDB("site_settings", FALLBACK_SITE_SETTINGS);
+        }
+      }
+    } catch (e) {}
+  }
+
+  function refreshStorefrontRender() {
+    try {
+      hydrateStorefrontDataIfEmpty();
+      const catContainer = document.getElementById("categories-container");
+      const prodView = document.getElementById("products-view");
+      if (catContainer && (!prodView || prodView.classList.contains("hidden"))) {
+        catContainer.classList.remove("hidden");
+        if (typeof renderCategories === "function") {
+          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
+        }
+      }
+      if (typeof loadSiteSettings === "function") {
+        loadSiteSettings();
+      }
+    } catch (e) {}
+  }
+
+  hydrateStorefrontDataIfEmpty();
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      setTimeout(refreshStorefrontRender, 200);
+    });
+  } else {
+    setTimeout(refreshStorefrontRender, 200);
+  }
+
+  window.addEventListener("load", () => {
+    setTimeout(refreshStorefrontRender, 400);
+  });
+})();
