@@ -747,3 +747,70 @@ function toggleSidebar(force) {
     setTimeout(window.pullCatalogAndSettingsFromWorker, 200);
   }
 })();
+// --- ضبط صارم لعرض الأقسام الموجودة فعلياً في categories فقط ---
+(function enforceActualCategoriesOnly() {
+  const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  const PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
+
+  const origRenderCategories = window.renderCategories;
+  if (typeof origRenderCategories === "function" && !window.__actualCatsWrapped) {
+    window.__actualCatsWrapped = true;
+    window.renderCategories = function (filterText = "") {
+      const container = document.getElementById("categories-container");
+      if (!container) return;
+
+      let cats = [];
+      try {
+        if (typeof getDB === "function") {
+          cats = getDB("categories", []);
+        } else {
+          const raw = localStorage.getItem(PREFIX + "categories");
+          cats = raw ? JSON.parse(raw) : [];
+        }
+      } catch (e) {
+        cats = [];
+      }
+
+      if (!Array.isArray(cats) || cats.length === 0) {
+        container.innerHTML = "";
+        return;
+      }
+
+      origRenderCategories.apply(this, arguments);
+    };
+  }
+
+  // مزامنة فورية بعد التحميل لضمان تطابق الواجهة مع KV
+  async function forceSyncFromWorkerNow() {
+    try {
+      const res = await fetch(`${WORKER_URL}/?action=catalog&_t=${Date.now()}`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.categories)) {
+        try {
+          localStorage.setItem(PREFIX + "categories", JSON.stringify(data.categories));
+        } catch (e) {}
+        if (typeof renderCategories === "function") {
+          renderCategories(document.getElementById("category-search")?.value?.trim() || "");
+        }
+      }
+      if (Array.isArray(data?.products)) {
+        try {
+          localStorage.setItem(PREFIX + "products", JSON.stringify(data.products));
+        } catch (e) {}
+      }
+      if (data?.settings && typeof data.settings === "object") {
+        try {
+          const prev = JSON.parse(localStorage.getItem(PREFIX + "site_settings") || "{}");
+          localStorage.setItem(PREFIX + "site_settings", JSON.stringify({ ...prev, ...data.settings }));
+        } catch (e) {}
+        if (typeof loadSiteSettings === "function") loadSiteSettings();
+      }
+    } catch (e) {}
+  }
+
+  setTimeout(forceSyncFromWorkerNow, 600);
+})();
