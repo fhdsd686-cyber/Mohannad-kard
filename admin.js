@@ -312,7 +312,7 @@ function extractServicesArray(payload) {
 }
 
 async function fetchFromExternalSupplierAPI() {
-  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
+  let apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
   const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
   const infoEl = document.getElementById("supplier-results-info");
   const listEl = document.getElementById("supplier-results-container");
@@ -320,6 +320,11 @@ async function fetchFromExternalSupplierAPI() {
   if (!apiUrl) {
     alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
     return;
+  }
+
+  apiUrl = apiUrl.replace(/^https?:\/\//i, m => m.toLowerCase());
+  if (!/^https?:\/\//i.test(apiUrl)) {
+    apiUrl = "https://" + apiUrl;
   }
 
   setDB("supplier_api_url", apiUrl);
@@ -335,25 +340,30 @@ async function fetchFromExternalSupplierAPI() {
     targetFetchUrl = `${targetFetchUrl}${sep}key=${encodeURIComponent(apiKey)}&action=services`;
   }
 
-  const proxyUrl = `${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
+  const workerBase = (typeof SUPPLIER_WORKER_URL !== "undefined" && SUPPLIER_WORKER_URL)
+    ? SUPPLIER_WORKER_URL
+    : "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  const proxyUrl = `${workerBase}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
 
   if (infoEl) infoEl.innerText = "⏳ جاري الاتصال بـ API وجلب الخدمات...";
   if (listEl) listEl.innerHTML = "";
 
   try {
     const res = await fetch(proxyUrl, {
-      headers: {
-        "Accept": "application/json",
-        "api-token": apiKey,
-        "Authorization": apiKey ? `Bearer ${apiKey}` : ""
-      }
+      method: "GET",
+      cache: "no-store"
     });
     const rawText = await res.text();
     let parsed = null;
     try {
       parsed = JSON.parse(rawText);
     } catch (e) {
-      throw new Error("الرد ليس بصيغة JSON صحيحة.");
+      throw new Error(`الرد ليس بصيغة JSON صحيحة (رمز الحالة: ${res.status}).`);
+    }
+
+    if (!res.ok) {
+      const msg = (parsed && (parsed.error || parsed.message)) || `فشل الطلب برمز ${res.status}`;
+      throw new Error(msg);
     }
 
     const services = extractServicesArray(parsed);
@@ -379,8 +389,9 @@ async function fetchFromExternalSupplierAPI() {
     }
     searchSupplierCatalog();
   } catch (err) {
-    if (infoEl) infoEl.innerText = `⚠️ تعذر جلب الخدمات: ${err.message}`;
-    alert(`⚠️ تعذر جلب الخدمات من الرابط:\n${err.message}`);
+    const reason = err && err.message ? err.message : "Failed to fetch";
+    if (infoEl) infoEl.innerText = `⚠️ تعذر جلب الخدمات: ${reason}`;
+    alert(`⚠️ تعذر جلب الخدمات من الرابط:\n${reason}`);
   }
 }
 
@@ -680,6 +691,7 @@ function handleSiteSettingsUpdate(e) {
   if (typeof loadSiteSettings === "function") loadSiteSettings();
   alert("✅ تم حفظ إعدادات المتجر بنجاح.");
 }
+
 // --- إضافة نهاية ملف لوحة إدارة النظام: مزامنة المستخدمين والحظر والحذف مع Cloudflare Worker ---
 (function attachAdminWorkerSync() {
   const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
