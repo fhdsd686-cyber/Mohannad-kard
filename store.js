@@ -1080,3 +1080,139 @@ function toggleSidebar(force) {
     refreshRemoteUsers().then(() => enhanceAdminUsersListUI(true));
   }
 })();
+// ==========================================
+// ضمان ظهور حساب الأدمن في قائمة المستخدمين وتفعيل أزراره وبياناته
+// ==========================================
+(function ensureAdminAccountInUsersList() {
+  const WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
+    ? SUPPLIER_WORKER_URL
+    : "https://rapid-dew-4b71.fhdsd686.workers.dev";
+  const PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
+
+  const DEFAULT_ADMIN_ACCOUNT = {
+    id: "admin_mohannad_kard",
+    name: "Mohannad kard",
+    fullname: "Mohannad kard",
+    email: "fhdsd686@gmail.com",
+    role: "الأسطورة",
+    isAdmin: true,
+    banned: false,
+    isBanned: false,
+    balanceUSD: 0,
+    balance: 0
+  };
+
+  function getStoredUsers() {
+    try {
+      if (typeof safeGetDB === "function") {
+        const u = safeGetDB("users", []);
+        return Array.isArray(u) ? u : [];
+      }
+      const raw = localStorage.getItem(PREFIX + "users");
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveStoredUsers(list) {
+    try {
+      if (typeof safeSetDB === "function") {
+        safeSetDB("users", list);
+      } else {
+        localStorage.setItem(PREFIX + "users", JSON.stringify(list));
+      }
+    } catch (e) {}
+  }
+
+  function isSameAdmin(u) {
+    if (!u || typeof u !== "object") return false;
+    const em = String(u.email || "").toLowerCase().trim();
+    const nm = String(u.name || "").toLowerCase().trim();
+    return Boolean(
+      u.isAdmin === true ||
+      u.role === "الأسطورة" ||
+      em === "fhdsd686@gmail.com" ||
+      nm === "mohannad kard"
+    );
+  }
+
+  async function injectAdminIntoListAndWorker() {
+    const users = getStoredUsers();
+    const existingIdx = users.findIndex(isSameAdmin);
+
+    const activeAdmin = existingIdx >= 0
+      ? {
+          ...DEFAULT_ADMIN_ACCOUNT,
+          ...users[existingIdx],
+          name: users[existingIdx].name || DEFAULT_ADMIN_ACCOUNT.name,
+          fullname: users[existingIdx].fullname || users[existingIdx].name || DEFAULT_ADMIN_ACCOUNT.fullname,
+          email: users[existingIdx].email || DEFAULT_ADMIN_ACCOUNT.email,
+          role: users[existingIdx].role || "الأسطورة",
+          isAdmin: true
+        }
+      : { ...DEFAULT_ADMIN_ACCOUNT };
+
+    if (existingIdx >= 0) {
+      users[existingIdx] = activeAdmin;
+    } else {
+      users.unshift(activeAdmin);
+    }
+    saveStoredUsers(users);
+
+    // مزامنة حساب الأدمن مع Cloudflare Worker ليظهر في جميع الأجهزة والتصفح المتخفي
+    try {
+      await fetch(WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "new_user_registered",
+          user: activeAdmin
+        })
+      });
+    } catch (e) {}
+
+    // إذا كان عنصر قائمة المستخدمين في لوحة الإدارة موجوداً ولكنه لا يحتوي على حساب الأدمن، نضيف بطاقته
+    const listEl = document.getElementById("admin-users-list");
+    if (listEl) {
+      const cardText = listEl.innerText || "";
+      const hasAdminCard =
+        cardText.toLowerCase().includes("mohannad kard") ||
+        cardText.toLowerCase().includes("fhdsd686@gmail.com");
+
+      if (!hasAdminCard) {
+        const encKey = encodeURIComponent(activeAdmin.email);
+        const encName = encodeURIComponent(activeAdmin.name);
+        const encEmail = encodeURIComponent(activeAdmin.email);
+        const bal = Number(activeAdmin.balanceUSD || 0).toFixed(3);
+
+        const adminCard = document.createElement("div");
+        adminCard.dataset.adminAccountCard = "1";
+        adminCard.style.cssText = "background:#0f172a;border:1px solid rgba(56,189,248,0.35);padding:12px;border-radius:12px;margin-bottom:10px;";
+        adminCard.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong>${activeAdmin.name} (الأسطورة)</strong>
+              <div style="font-size:0.8rem;color:#94a3b8;" dir="ltr">${activeAdmin.email}</div>
+              <div style="font-size:0.8rem;color:#38bdf8;">الرصيد: $${bal}</div>
+            </div>
+          </div>
+          <div data-admin-user-bar="1" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">
+            <button type="button" onclick="viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">عرض البيانات</button>
+            <button type="button" onclick="changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#0d9488;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">تغيير رصيد</button>
+            <button type="button" onclick="toggleBanUserAdmin('${encKey}',true,'${encName}','${encEmail}')" style="background:#d97706;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">حظر</button>
+            <button type="button" onclick="deleteUserAdmin('${encKey}','${encName}','${encEmail}')" style="background:#dc2626;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">حذف</button>
+          </div>
+        `;
+        listEl.prepend(adminCard);
+      }
+    }
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(injectAdminIntoListAndWorker, 500));
+  } else {
+    setTimeout(injectAdminIntoListAndWorker, 500);
+  }
+})();
