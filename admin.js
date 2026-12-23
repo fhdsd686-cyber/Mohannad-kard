@@ -324,15 +324,40 @@ function extractServicesArray(payload) {
   return [];
 }
 
+function normalizeSupplierEndpointUrl(rawUrl) {
+  const cleaned = String(rawUrl || "").trim();
+  if (!cleaned) return cleaned;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.pathname.includes("/api-docs")) {
+      parsed.pathname = "/client/api/products";
+      parsed.search = "";
+      return parsed.toString();
+    }
+    if (parsed.pathname === "/" || parsed.pathname === "") {
+      parsed.pathname = "/client/api/products";
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch (e) {
+    return cleaned;
+  }
+}
+
 async function fetchFromExternalSupplierAPI() {
-  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
+  const rawApiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
   const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
   const infoEl = document.getElementById("supplier-results-info");
   const listEl = document.getElementById("supplier-results-container");
 
-  if (!apiUrl) {
+  if (!rawApiUrl) {
     alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
     return;
+  }
+
+  const apiUrl = normalizeSupplierEndpointUrl(rawApiUrl);
+  if (apiUrl !== rawApiUrl && document.getElementById("supplier-api-url")) {
+    document.getElementById("supplier-api-url").value = apiUrl;
   }
 
   setDB("supplier_api_url", apiUrl);
@@ -342,7 +367,7 @@ async function fetchFromExternalSupplierAPI() {
     ? detectSupplierAdapter(apiUrl, apiKey)
     : { type: "rest_generic", productsUrl: apiUrl, token: apiKey };
 
-  let targetFetchUrl = cfg.productsUrl;
+  let targetFetchUrl = normalizeSupplierEndpointUrl(cfg.productsUrl || apiUrl);
   try {
     const uObj = new URL(targetFetchUrl);
     if (cfg.type === "smm_panel" && apiKey) {
