@@ -1,4 +1,4 @@
-// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع وجلب الخدمات + إدارة الأقسام والمنتجات والإيداعات) ---
+// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع وجلب الخدمات + إدارة الأقسام والمنتجات والإيداعات + خصم الجملة العام والخاص) ---
 
 let supplierCatalogCache = [];
 
@@ -168,12 +168,31 @@ function deleteCategoryById(catId) {
   if (typeof renderCategories === "function") renderCategories();
 }
 
-// --- المنتجات والتسعير ---
+// --- المنتجات والتسعير ونسبة الجملة العامة لجميع المحافظات ---
 function saveGlobalProfitPercent() {
   const val = parseFloat(document.getElementById("global-profit-percent")?.value || "0") || 0;
   setDB("global_profit_percent", val);
   renderAdminProductsTable();
   alert(`✅ تم حفظ النسبة العامة (${val}%).`);
+}
+
+function saveGlobalWholesaleDiscount(inputId = "global-wholesale-discount") {
+  const raw = document.getElementById(inputId)?.value;
+  let percent = parseFloat(raw);
+  if (Number.isNaN(percent) || percent < 0) percent = 0;
+  if (percent > 100) percent = 100;
+
+  setDB("global_wholesale_discount_percent", percent);
+
+  // تحديث قيمة الحقل إن وُجد في أكثر من قسم
+  const offerInp = document.getElementById("global-wholesale-discount");
+  const userInp = document.getElementById("users-global-wholesale-discount");
+  if (offerInp) offerInp.value = percent;
+  if (userInp) userInp.value = percent;
+
+  renderAdminProductsTable();
+  renderAdminUsersList();
+  alert(`✅ تم حفظ نسبة خصم الجملة العامة (${percent}%) لجميع المستخدمين والمحافظات.`);
 }
 
 function renderCategoryOffersList() {
@@ -182,13 +201,29 @@ function renderCategoryOffersList() {
   const globalInp = document.getElementById("global-profit-percent");
   if (globalInp) globalInp.value = Number(getDB("global_profit_percent", 0) || 0);
 
+  const globalWholesale = Number(getDB("global_wholesale_discount_percent", 0) || 0);
+
   const cats = (getDB("categories", []) || []).filter(c => c && !c.parentId);
   const offers = getDB("category_profit_percents", {}) || {};
+
+  const wholesaleBoxHTML = `
+    <div style="background:#0c1527;border:1px solid rgba(16,185,129,0.35);padding:14px;border-radius:12px;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <div>
+        <strong style="color:#10b981;">نسبة خصم الجملة العامة (لجميع المحافظات والمستخدمين):</strong>
+        <div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;">تُطبق تلقائياً على جميع المحافظات ما لم يكن للمستخدم نسبة خاصة.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <input type="number" step="any" min="0" max="100" id="global-wholesale-discount" value="${globalWholesale}" placeholder="نسبة %" style="width:95px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:6px 8px;color:#fff;">
+        <button type="button" onclick="saveGlobalWholesaleDiscount('global-wholesale-discount')" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-weight:700;cursor:pointer;">حفظ للجميع</button>
+      </div>
+    </div>
+  `;
+
   if (!cats.length) {
-    wrap.innerHTML = `<p style="color:#94a3b8;font-size:0.84rem;">أضف أقساماً أولاً لتحديد نسب خاصة لكل قسم.</p>`;
+    wrap.innerHTML = wholesaleBoxHTML + `<p style="color:#94a3b8;font-size:0.84rem;">أضف أقساماً أولاً لتحديد نسب خاصة لكل قسم.</p>`;
     return;
   }
-  wrap.innerHTML = cats.map(c => `
+  wrap.innerHTML = wholesaleBoxHTML + cats.map(c => `
     <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);padding:12px;border-radius:12px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <strong>${c.name}</strong>
       <div style="display:flex;align-items:center;gap:6px;">
@@ -501,30 +536,90 @@ function importSupplierServiceToStore(index) {
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
 
-// --- المستخدمون ---
+// --- المستخدمون وخصم الجملة ---
 function renderAdminUsersList() {
   const wrap = document.getElementById("admin-users-list");
   if (!wrap) return;
   const regObj = getDB("cloud_users_registry", {}) || {};
   const list = Object.values(regObj);
+  const globalWholesale = Number(getDB("global_wholesale_discount_percent", 0) || 0);
+
+  const globalBoxHTML = `
+    <div style="background:#0c1527;border:1px solid rgba(16,185,129,0.35);border-radius:12px;padding:12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div>
+        <strong style="color:#10b981;">نسبة خصم الجملة العامة لجميع المحافظات</strong>
+        <div style="font-size:0.75rem;color:#94a3b8;">تُطبق على كل المستخدمين والمحافظات ما لم تحدد نسبة خاصة لمستخدم.</div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input type="number" step="any" min="0" max="100" id="users-global-wholesale-discount" value="${globalWholesale}" placeholder="%" style="width:75px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.8rem;">
+        <button type="button" onclick="saveGlobalWholesaleDiscount('users-global-wholesale-discount')" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">حفظ للجميع</button>
+      </div>
+    </div>
+  `;
+
   if (!list.length) {
-    wrap.innerHTML = `<p style="color:#94a3b8;">لا يوجد مستخدمون مسجلون.</p>`;
+    wrap.innerHTML = globalBoxHTML + `<p style="color:#94a3b8;">لا يوجد مستخدمون مسجلون.</p>`;
     return;
   }
 
-  wrap.innerHTML = list.map(u => `
-    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div>
-        <strong>${u.fullname || u.name}</strong> <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
-        <div style="font-size:0.76rem;color:#94a3b8;" dir="ltr">${u.email || ""}</div>
-        <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD || 0).toFixed(3)}</div>
+  wrap.innerHTML = globalBoxHTML + list.map((u, idx) => {
+    const safeKey = (u.email || u.name || "").replace(/'/g, "\\'");
+    const hasCustom = u.wholesaleDiscountPercent !== undefined && u.wholesaleDiscountPercent !== null && u.wholesaleDiscountPercent !== "";
+    const currentDisc = hasCustom ? Number(u.wholesaleDiscountPercent) : globalWholesale;
+    return `
+      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <strong>${u.fullname || u.name}</strong> <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
+          <div style="font-size:0.76rem;color:#94a3b8;" dir="ltr">${u.email || ""}</div>
+          <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD || 0).toFixed(3)}</div>
+          <div style="font-size:0.76rem;color:#10b981;margin-top:2px;">خصم الجملة المطبق: ${currentDisc}% ${hasCustom ? "(خاص)" : "(عام)"}</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input type="number" step="any" min="0" max="100" id="user-disc-${idx}" value="${hasCustom ? u.wholesaleDiscountPercent : ""}" placeholder="عام ${globalWholesale}%" style="width:82px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
+          <button type="button" onclick="adminSetUserDiscount('${safeKey}', 'user-disc-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حفظ</button>
+          <button type="button" onclick="adminAdjustUserBalance('${safeKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
+          <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!u.banned})" style="background:${u.banned ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${u.banned ? "فك الحظر" : "حظر"}</button>
+        </div>
       </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" onclick="adminAdjustUserBalance('${(u.email || u.name || "").replace(/'/g, "\\'")}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
-        <button type="button" onclick="adminToggleBanUser('${(u.email || u.name || "").replace(/'/g, "\\'")}', ${!u.banned})" style="background:${u.banned ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${u.banned ? "فك الحظر" : "حظر"}</button>
-      </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
+}
+
+function adminSetUserDiscount(keyVal, inputId) {
+  const kLower = String(keyVal || "").toLowerCase().trim();
+  const raw = document.getElementById(inputId)?.value;
+  let percent = null;
+  if (raw !== "" && raw !== undefined) {
+    percent = parseFloat(raw);
+    if (Number.isNaN(percent) || percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+  }
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((u.email && u.email.toLowerCase() === kLower) || (u.name && u.name.toLowerCase() === kLower))) {
+      if (percent === null) delete u.wholesaleDiscountPercent;
+      else u.wholesaleDiscountPercent = percent;
+    }
+  });
+  setDB("cloud_users_registry", regObj);
+
+  const activeUsers = getDB("users", []);
+  if (Array.isArray(activeUsers) && activeUsers[0]) {
+    const au = activeUsers[0];
+    if ((au.email && au.email.toLowerCase() === kLower) || (au.name && au.name.toLowerCase() === kLower)) {
+      if (percent === null) delete au.wholesaleDiscountPercent;
+      else au.wholesaleDiscountPercent = percent;
+      setDB("users", activeUsers);
+      if (typeof updateUserUI === "function") updateUserUI();
+    }
+  }
+
+  renderAdminUsersList();
+  alert(percent === null
+    ? "✅ تم مسح النسبة الخاصة؛ سيتم تطبيق النسبة العامة لجميع المحافظات."
+    : `✅ تم حفظ خصم الجملة الخاص (${percent}%) لهذا المستخدم.`);
 }
 
 function submitUserUpgrade() {
