@@ -14,6 +14,42 @@ const DEFAULT_SUPPLIER_BASE = "https://api.shams4store.com";
 const DEFAULT_SUPPLIER_TOKEN = "";
 const STORE_DB_PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
 
+const MTN_BALANCE_TIERS = [
+  10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 70, 85, 90, 100, 110,
+  150, 170, 190, 200, 230, 260, 280, 300, 320, 340, 360, 400, 420,
+  440, 460, 480, 500, 550, 600, 650, 700, 750, 1000, 1500, 2000,
+  2500, 3000, 3500, 3600, 4500, 4800, 5000, 5500, 6000, 7200
+];
+
+const SYRIATEL_BALANCE_TIERS = [
+  1.92, 2.88, 3.84, 4.8, 5.76, 9.61, 20.19, 23.07, 24.03, 25.96,
+  30.76, 40.38, 45.19, 48.07, 52.88, 62.5, 68.26, 72.11, 77.88, 81.73,
+  86.53, 96.15, 100.96, 105.76, 115.38, 130.76, 144.23, 160.57, 163.46,
+  173.07, 183.65, 192.3, 211.53, 240.38, 288.46, 317.3, 370.19, 432.69,
+  480.76, 576.92, 721.15, 769.23, 951.92
+];
+
+function isBalanceSection(categoryName = "") {
+  const lower = String(categoryName || "").toLowerCase();
+  return (
+    lower.includes("رصيد") ||
+    lower.includes("mtn") ||
+    lower.includes("syriatel") ||
+    lower.includes("سيرياتيل") ||
+    lower.includes("سيرتيل") ||
+    lower.includes("وحدات")
+  );
+}
+
+function getBalanceTiersForCategory(categoryName = "") {
+  const lower = String(categoryName || "").toLowerCase();
+  if (lower.includes("mtn")) return MTN_BALANCE_TIERS;
+  if (lower.includes("syriatel") || lower.includes("سيرياتيل") || lower.includes("سيرتيل")) {
+    return SYRIATEL_BALANCE_TIERS;
+  }
+  return [];
+}
+
 function safeGetDB(key, fallback) {
   try {
     if (typeof getDB === "function") {
@@ -283,6 +319,7 @@ function showOrderDetailsModal(orderId) {
   titleEl.innerText = "تفاصيل الطلب";
   bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
     <p><strong>المنتج:</strong> ${order.packageName}</p>
+    ${order.tier ? `<p><strong>الفئة / الباقة:</strong> ${order.tier}</p>` : ""}
     <p><strong>الكمية:</strong> ${order.qty || 1}</p>
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
@@ -497,31 +534,85 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
+  const isBal = isBalanceSection(catName);
+  const tiers = getBalanceTiersForCategory(catName);
+  const hasTiers = tiers.length > 0;
+
   let opts = `<option value="" disabled selected>اختر الباقة أو الخدمة</option>`;
-  catProducts.forEach(p => {
+  catProducts.forEach((p, idx) => {
     const unitUSD = calculateProductFinalPrice(p);
-    opts += `<option value="${p.id}" data-price="${unitUSD}">${p.name} (${formatStoreAmount(unitUSD)})</option>`;
+    const selectedAttr = (isBal && idx === 0) ? "selected" : "";
+    opts += `<option value="${p.id}" data-price="${unitUSD}" ${selectedAttr}>${p.name} (${formatStoreAmount(unitUSD)})</option>`;
   });
+
+  if (!isBal) {
+    container.className = "service-order-wrapper";
+    container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
+      <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
+        <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
+        <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
+        <div class="field-block"><label class="field-label">الكمية</label><input type="number" id="srv-qty-input" class="field-input" min="1" step="1" value="1" oninput="onPackageSelectChange()" dir="ltr"></div>
+        <div class="order-summary-bar"><span>السعر المطلوب:</span><strong id="srv-price-display" style="color:var(--accent-cyan);font-size:1.1rem;">${formatStoreAmount(0)}</strong></div>
+        <button type="submit" id="btn-submit-service-order" class="btn-confirm-order"><i class="fa-solid fa-paper-plane"></i> تأكيد الطلب والشحن الفوري</button>
+      </form>`;
+    onPackageSelectChange();
+    return;
+  }
+
+  // --- تصميم قسم الرصيد فقط (بألوان داكنة وسماوية مع حقل رقم الهاتف والملاحظات) ---
+  const tierSelectHTML = hasTiers ? `
+    <div class="field-block">
+      <label class="field-label">اختر باقة الرصيد</label>
+      <select id="srv-balance-tier-select" class="field-select" onchange="onPackageSelectChange()">
+        ${tiers.map((t, idx) => `<option value="${t}" ${idx === 0 ? "selected" : ""}>باقة ${t}</option>`).join("")}
+      </select>
+    </div>
+  ` : "";
 
   container.className = "service-order-wrapper";
   container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
     <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
-      <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
+      <div style="display:flex;justify-content:center;gap:12px;align-items:center;margin-bottom:14px;background:#0c1527;padding:10px;border-radius:14px;border:1px solid rgba(56,189,248,0.28);">
+        <span id="srv-price-usd-pill" style="background:#0284c7;color:#fff;font-weight:800;padding:4px 12px;border-radius:999px;font-size:0.9rem;" dir="ltr">$ 0.000</span>
+        <span id="srv-price-syp-pill" style="color:#38bdf8;font-weight:700;font-size:0.95rem;" dir="ltr">0.00 SYP</span>
+      </div>
+      <div class="field-block"><label class="field-label">ادخل رقم هاتفك</label><input type="tel" inputmode="numeric" id="srv-target-input" class="field-input" placeholder="09xxxxxxxx" required dir="ltr"></div>
       <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
+      ${tierSelectHTML}
       <div class="field-block"><label class="field-label">الكمية</label><input type="number" id="srv-qty-input" class="field-input" min="1" step="1" value="1" oninput="onPackageSelectChange()" dir="ltr"></div>
       <div class="order-summary-bar"><span>السعر المطلوب:</span><strong id="srv-price-display" style="color:var(--accent-cyan);font-size:1.1rem;">${formatStoreAmount(0)}</strong></div>
-      <button type="submit" id="btn-submit-service-order" class="btn-confirm-order"><i class="fa-solid fa-paper-plane"></i> تأكيد الطلب والشحن الفوري</button>
+      <div style="display:flex;gap:10px;margin-top:8px;">
+        <button type="submit" id="btn-submit-service-order" class="btn-confirm-order" style="flex:1;margin:0;"><i class="fa-solid fa-paper-plane"></i> شراء</button>
+        <button type="button" onclick="backToCategories()" style="background:transparent;border:1px solid #38bdf8;color:#38bdf8;padding:12px 20px;border-radius:14px;font-weight:700;cursor:pointer;">إلغاء</button>
+      </div>
+      <div style="margin-top:14px;background:#0c1527;border:1px solid rgba(56,189,248,0.22);border-radius:12px;padding:12px;font-size:0.82rem;line-height:1.8;color:#cbd5e1;">
+        <div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">الخدمة: ${catName}</div>
+        <div>التحويل يعمل تلقائياً وبسرعة.</div>
+        <div style="color:#ef4444;margin-top:4px;"><strong>ملاحظة:</strong> عدم وضع رمز النداء +963</div>
+        <div style="color:#94a3b8;">أرقام MTN تبدأ بـ 094، 095، 096 | سيرياتيل تبدأ بـ 093، 098، 099.</div>
+      </div>
     </form>`;
+
+  onPackageSelectChange();
 }
 
 function onPackageSelectChange() {
   const select = document.getElementById("srv-package-select");
   const display = document.getElementById("srv-price-display");
+  const usdPill = document.getElementById("srv-price-usd-pill");
+  const sypPill = document.getElementById("srv-price-syp-pill");
   const qty = Math.max(1, parseFloat(document.getElementById("srv-qty-input")?.value || "1") || 1);
-  if (!select || !display) return;
+  const tierEl = document.getElementById("srv-balance-tier-select");
+  const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
+
+  if (!select) return;
   const opt = select.options[select.selectedIndex];
-  const unitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
-  display.innerText = formatStoreAmount(unitUSD * qty);
+  const baseUnitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
+  const totalUSD = baseUnitUSD * tierVal * qty;
+
+  if (display) display.innerText = formatStoreAmount(totalUSD);
+  if (usdPill) usdPill.innerText = `$ ${totalUSD.toFixed(3)}`;
+  if (sypPill) sypPill.innerText = `${(totalUSD * STORE_EXCHANGE_RATE).toFixed(2)} SYP`;
 }
 // --- store.js (الجزء 2/2: إتمام الطلب، مزامنة الكتالوج والإعلان، وأزرار إدارة المستخدمين) ---
 
@@ -546,7 +637,9 @@ async function handleServiceOrder(e, catId, catName) {
 
   const rawTarget = (document.getElementById("srv-target-input")?.value || "").trim();
   const orderQty = Math.max(1, parseFloat(document.getElementById("srv-qty-input")?.value || "1") || 1);
-  const totalPrice = Number((calculateProductFinalPrice(product) * orderQty).toFixed(3));
+  const tierEl = document.getElementById("srv-balance-tier-select");
+  const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
+  const totalPrice = Number((calculateProductFinalPrice(product) * tierVal * orderQty).toFixed(3));
 
   if ((users[0].balanceUSD || 0) < totalPrice) {
     alert("⚠️ رصيدك لا يكفي لإتمام الطلب.");
@@ -561,15 +654,16 @@ async function handleServiceOrder(e, catId, catName) {
   const uuid = generateUUIDv4();
   let supOrderId = uuid;
   let orderStatus = "تم الإرسال ✓";
+  const apiQty = tierEl ? Number((tierVal * orderQty).toFixed(2)) : orderQty;
 
   if (supId && supCfg.token) {
     try {
       let res;
       if (supCfg.type === "smm_panel") {
-        const u = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(orderQty)}&link=${encodeURIComponent(rawTarget)}`;
+        const u = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(apiQty)}&link=${encodeURIComponent(rawTarget)}`;
         res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
       } else {
-        const u = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(orderQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
+        const u = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(apiQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
         res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
       }
       const raw = await res.text();
@@ -595,6 +689,7 @@ async function handleServiceOrder(e, catId, catName) {
     supplierOrderId: supOrderId,
     categoryName: catName,
     packageName: product.name,
+    tier: tierEl ? tierEl.value : "",
     qty: orderQty,
     target: rawTarget,
     price: totalPrice,
@@ -603,7 +698,7 @@ async function handleServiceOrder(e, catId, catName) {
   });
   safeSetDB("orders", orders);
 
-  if (btn) { btn.disabled = false; btn.innerText = "تأكيد الطلب والشحن الفوري"; }
+  if (btn) { btn.disabled = false; btn.innerText = isBalanceSection(catName) ? "شراء" : "تأكيد الطلب والشحن الفوري"; }
   updateUserUI();
   alert("✅ تم إرسال الطلب بنجاح!");
   backToCategories();
@@ -957,262 +1052,4 @@ function toggleSidebar(force) {
       return;
     }
 
-    const currentBal = Number(u.balanceUSD ?? u.balance ?? 0);
-    const input = prompt(`أدخل الرصيد الجديد بالدولار ($) للحساب (${u.name || u.email}):`, String(currentBal));
-    if (input === null) return;
-    const parsed = parseFloat(input);
-    if (Number.isNaN(parsed)) {
-      alert("يرجى إدخال رقم صحيح.");
-      return;
-    }
-
-    const fixedBal = Number(parsed.toFixed(3));
-    users[idx].balanceUSD = fixedBal;
-    users[idx].balance = fixedBal;
-    writeUsersList(users);
-
-    await postWorkerUserAction({
-      type: "set_user_balance",
-      identifier: u.email || u.name || u.id,
-      balanceUSD: fixedBal
-    });
-
-    if (typeof updateUserUI === "function") updateUserUI();
-    enhanceAdminUsersListUI(true);
-    alert(`✅ تم تحديث الرصيد إلى $${fixedBal.toFixed(3)}`);
-  };
-
-  window.toggleBanUserAdmin = async function (encodedKey, shouldBan, encName = "", encEmail = "") {
-    await refreshRemoteUsers();
-    const { users, idx, user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (idx < 0 || !u) return;
-
-    users[idx].banned = Boolean(shouldBan);
-    users[idx].isBanned = Boolean(shouldBan);
-    writeUsersList(users);
-
-    await postWorkerUserAction({
-      type: shouldBan ? "ban_user" : "unban_user",
-      identifier: u.email || u.name || u.id
-    });
-
-    enhanceAdminUsersListUI(true);
-    alert(shouldBan ? "✅ تم حظر المستخدم ولن يتمكن من الشراء حتى رفع الحظر." : "✅ تم رفع الحظر عن المستخدم.");
-  };
-
-  window.deleteUserAdmin = async function (encodedKey, encName = "", encEmail = "") {
-    await refreshRemoteUsers();
-    const { users, idx, user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (idx < 0 || !u) return;
-
-    if (!confirm(`هل أنت متأكد من حذف الحساب (${u.name || u.email})؟`)) return;
-
-    const nextUsers = users.filter((_, i) => i !== idx);
-    writeUsersList(nextUsers);
-
-    await postWorkerUserAction({
-      type: "delete_user",
-      identifier: u.email || u.name || u.id
-    });
-
-    enhanceAdminUsersListUI(true);
-    alert("✅ تم حذف الحساب.");
-  };
-
-  function extractCardNameAndEmail(card) {
-    const rawText = (card.innerText || "").trim();
-    const lines = rawText.split("\n").map(s => s.trim()).filter(Boolean);
-    const emailMatch = rawText.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
-    const email = emailMatch ? emailMatch[0] : "";
-    let nameLine = lines[0] || "";
-    nameLine = nameLine.replace(/\(عضو\)|\(VIP\s*\d+\)|\(الأسطورة\)/gi, "").trim();
-    return { name: nameLine, email };
-  }
-
-  function enhanceAdminUsersListUI(forceRebuild = false) {
-    const listContainer = document.getElementById("admin-users-list");
-    if (!listContainer) return;
-
-    const users = readCombinedUsers();
-    const cards = listContainer.children;
-    for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      if (!card) continue;
-      if (card.dataset.enhancedControls === "1" && !forceRebuild) continue;
-
-      const oldBar = card.querySelector("[data-admin-user-bar='1']");
-      if (oldBar) oldBar.remove();
-
-      const { name, email } = extractCardNameAndEmail(card);
-      const matchedUser = users.find(u => {
-        if (!u) return false;
-        const e = String(u.email || "").toLowerCase().trim();
-        const n = String(u.name || "").toLowerCase().trim();
-        return (email && e && e === email.toLowerCase()) || (name && n && n === name.toLowerCase());
-      });
-
-      const userKey = matchedUser
-        ? (matchedUser.email || matchedUser.name || matchedUser.id || email || name)
-        : (email || name);
-      const encKey = encodeURIComponent(userKey);
-      const encName = encodeURIComponent(matchedUser?.name || name || "");
-      const encEmail = encodeURIComponent(matchedUser?.email || email || "");
-      const isBanned = Boolean(matchedUser && (matchedUser.banned || matchedUser.isBanned));
-
-      const bar = document.createElement("div");
-      bar.dataset.adminUserBar = "1";
-      bar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;";
-      bar.innerHTML = `
-        <button type="button" onclick="viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">عرض البيانات</button>
-        <button type="button" onclick="changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#0d9488;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">تغيير رصيد</button>
-        <button type="button" onclick="toggleBanUserAdmin('${encKey}',${!isBanned},'${encName}','${encEmail}')" style="background:${isBanned ? "#10b981" : "#d97706"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">${isBanned ? "رفع الحظر" : "حظر"}</button>
-        <button type="button" onclick="deleteUserAdmin('${encKey}','${encName}','${encEmail}')" style="background:#dc2626;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">حذف</button>
-      `;
-      card.appendChild(bar);
-      card.dataset.enhancedControls = "1";
-    }
-  }
-
-  const usersListEl = document.getElementById("admin-users-list");
-  if (usersListEl) {
-    const obs = new MutationObserver(() => enhanceAdminUsersListUI(false));
-    obs.observe(usersListEl, { childList: true, subtree: true });
-    refreshRemoteUsers().then(() => enhanceAdminUsersListUI(true));
-  }
-})();
-// ==========================================
-// ضمان ظهور حساب الأدمن في قائمة المستخدمين وتفعيل أزراره وبياناته
-// ==========================================
-(function ensureAdminAccountInUsersList() {
-  const WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
-    ? SUPPLIER_WORKER_URL
-    : "https://rapid-dew-4b71.fhdsd686.workers.dev";
-  const PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
-
-  const DEFAULT_ADMIN_ACCOUNT = {
-    id: "admin_mohannad_kard",
-    name: "Mohannad kard",
-    fullname: "Mohannad kard",
-    email: "fhdsd686@gmail.com",
-    role: "الأسطورة",
-    isAdmin: true,
-    banned: false,
-    isBanned: false,
-    balanceUSD: 0,
-    balance: 0
-  };
-
-  function getStoredUsers() {
-    try {
-      if (typeof safeGetDB === "function") {
-        const u = safeGetDB("users", []);
-        return Array.isArray(u) ? u : [];
-      }
-      const raw = localStorage.getItem(PREFIX + "users");
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (e) {
-      return [];
-    }
-  }
-
-  function saveStoredUsers(list) {
-    try {
-      if (typeof safeSetDB === "function") {
-        safeSetDB("users", list);
-      } else {
-        localStorage.setItem(PREFIX + "users", JSON.stringify(list));
-      }
-    } catch (e) {}
-  }
-
-  function isSameAdmin(u) {
-    if (!u || typeof u !== "object") return false;
-    const em = String(u.email || "").toLowerCase().trim();
-    const nm = String(u.name || "").toLowerCase().trim();
-    return Boolean(
-      u.isAdmin === true ||
-      u.role === "الأسطورة" ||
-      em === "fhdsd686@gmail.com" ||
-      nm === "mohannad kard"
-    );
-  }
-
-  async function injectAdminIntoListAndWorker() {
-    const users = getStoredUsers();
-    const existingIdx = users.findIndex(isSameAdmin);
-
-    const activeAdmin = existingIdx >= 0
-      ? {
-          ...DEFAULT_ADMIN_ACCOUNT,
-          ...users[existingIdx],
-          name: users[existingIdx].name || DEFAULT_ADMIN_ACCOUNT.name,
-          fullname: users[existingIdx].fullname || users[existingIdx].name || DEFAULT_ADMIN_ACCOUNT.fullname,
-          email: users[existingIdx].email || DEFAULT_ADMIN_ACCOUNT.email,
-          role: users[existingIdx].role || "الأسطورة",
-          isAdmin: true
-        }
-      : { ...DEFAULT_ADMIN_ACCOUNT };
-
-    if (existingIdx >= 0) {
-      users[existingIdx] = activeAdmin;
-    } else {
-      users.unshift(activeAdmin);
-    }
-    saveStoredUsers(users);
-
-    // مزامنة حساب الأدمن مع Cloudflare Worker ليظهر في جميع الأجهزة والتصفح المتخفي
-    try {
-      await fetch(WORKER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "new_user_registered",
-          user: activeAdmin
-        })
-      });
-    } catch (e) {}
-
-    // إذا كان عنصر قائمة المستخدمين في لوحة الإدارة موجوداً ولكنه لا يحتوي على حساب الأدمن، نضيف بطاقته
-    const listEl = document.getElementById("admin-users-list");
-    if (listEl) {
-      const cardText = listEl.innerText || "";
-      const hasAdminCard =
-        cardText.toLowerCase().includes("mohannad kard") ||
-        cardText.toLowerCase().includes("fhdsd686@gmail.com");
-
-      if (!hasAdminCard) {
-        const encKey = encodeURIComponent(activeAdmin.email);
-        const encName = encodeURIComponent(activeAdmin.name);
-        const encEmail = encodeURIComponent(activeAdmin.email);
-        const bal = Number(activeAdmin.balanceUSD || 0).toFixed(3);
-
-        const adminCard = document.createElement("div");
-        adminCard.dataset.adminAccountCard = "1";
-        adminCard.style.cssText = "background:#0f172a;border:1px solid rgba(56,189,248,0.35);padding:12px;border-radius:12px;margin-bottom:10px;";
-        adminCard.innerHTML = `
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div>
-              <strong>${activeAdmin.name} (الأسطورة)</strong>
-              <div style="font-size:0.8rem;color:#94a3b8;" dir="ltr">${activeAdmin.email}</div>
-              <div style="font-size:0.8rem;color:#38bdf8;">الرصيد: $${bal}</div>
-            </div>
-          </div>
-          <div data-admin-user-bar="1" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">
-            <button type="button" onclick="viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">عرض البيانات</button>
-            <button type="button" onclick="changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#0d9488;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">تغيير رصيد</button>
-            <button type="button" onclick="toggleBanUserAdmin('${encKey}',true,'${encName}','${encEmail}')" style="background:#d97706;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">حظر</button>
-            <button type="button" onclick="deleteUserAdmin('${encKey}','${encName}','${encEmail}')" style="background:#dc2626;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.78rem;cursor:pointer;">حذف</button>
-          </div>
-        `;
-        listEl.prepend(adminCard);
-      }
-    }
-  }
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => setTimeout(injectAdminIntoListAndWorker, 500));
-  } else {
-    setTimeout(injectAdminIntoListAndWorker, 500);
-  }
-})();
+    const currentBal =
