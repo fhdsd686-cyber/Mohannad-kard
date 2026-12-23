@@ -1,4 +1,4 @@
-// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع وجلب الخدمات + إدارة الأقسام والمنتجات والإيداعات + خصم الجملة العام والخاص) ---
+// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع + خصم الجملة العام والخاص + تعديل سعر صرف الإيداع) ---
 
 let supplierCatalogCache = [];
 
@@ -184,7 +184,6 @@ function saveGlobalWholesaleDiscount(inputId = "global-wholesale-discount") {
 
   setDB("global_wholesale_discount_percent", percent);
 
-  // تحديث قيمة الحقل إن وُجد في أكثر من قسم
   const offerInp = document.getElementById("global-wholesale-discount");
   const userInp = document.getElementById("users-global-wholesale-discount");
   if (offerInp) offerInp.value = percent;
@@ -202,7 +201,6 @@ function renderCategoryOffersList() {
   if (globalInp) globalInp.value = Number(getDB("global_profit_percent", 0) || 0);
 
   const globalWholesale = Number(getDB("global_wholesale_discount_percent", 0) || 0);
-
   const cats = (getDB("categories", []) || []).filter(c => c && !c.parentId);
   const offers = getDB("category_profit_percents", {}) || {};
 
@@ -691,7 +689,7 @@ function adminToggleBanUser(keyVal, shouldBan) {
   renderAdminUsersList();
 }
 
-// --- طلبات وطرق الإيداع ---
+// --- طلبات وطرق الإيداع وسعر الصرف ---
 function renderDepositRequests() {
   const wrap = document.getElementById("deposit-requests-container");
   if (!wrap) return;
@@ -752,7 +750,8 @@ function handleAddDepositMethod(e) {
   const name = (document.getElementById("method-name")?.value || "").trim();
   const account = (document.getElementById("method-account")?.value || "").trim();
   const currency = (document.getElementById("method-currency")?.value || "USD").trim();
-  const rate = parseFloat(document.getElementById("method-rate")?.value || "155") || 155;
+  const defaultGlobalRate = Number(getDB("global_deposit_rate", 155) || 155);
+  const rate = parseFloat(document.getElementById("method-rate")?.value || String(defaultGlobalRate)) || defaultGlobalRate;
   const qrImage = (document.getElementById("method-qr")?.value || "").trim();
   const icon = (document.getElementById("method-icon")?.value || "").trim();
   if (!name || !account) return;
@@ -770,6 +769,7 @@ function handleAddDepositMethod(e) {
   });
   setDB("depositMethods", methods);
   renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
   alert("✅ تم حفظ طريقة الإيداع.");
 }
 
@@ -778,15 +778,79 @@ function renderDepositMethodsAdmin() {
   if (!wrap) return;
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
   const methods = getDB("depositMethods", fallback) || [];
-  wrap.innerHTML = methods.map(m => `
-    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+  const defaultRate = Number(getDB("global_deposit_rate", methods[0]?.rate || 155) || 155);
+
+  const globalRateBox = `
+    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.35);border-radius:12px;padding:12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
       <div>
-        <strong>${m.name}</strong> <span style="font-size:0.76rem;color:#38bdf8;">(${m.currency || "USD"})</span>
-        <div style="font-size:0.78rem;color:#94a3b8;" dir="ltr">${m.account}</div>
+        <strong style="color:#38bdf8;">سعر صرف الإيداع العام (1$ مقابل ل.س):</strong>
+        <div style="font-size:0.75rem;color:#94a3b8;margin-top:2px;">تحديث السعر هنا يحدّث جميع وسائل الإيداع فوراً.</div>
       </div>
-      <button type="button" onclick="deleteDepositMethodById('${m.id}')" style="background:#ef4444;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حذف</button>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <input type="number" step="any" min="0.001" id="admin-global-deposit-rate" value="${defaultRate}" style="width:95px;background:#050b18;border:1px solid rgba(56,189,248,0.4);border-radius:8px;padding:6px 8px;color:#fff;font-size:0.82rem;">
+        <button type="button" onclick="adminApplyGlobalDepositRate()" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">تطبيق على الكل</button>
+      </div>
     </div>
-  `).join("");
+  `;
+
+  if (!methods.length) {
+    wrap.innerHTML = globalRateBox + `<p style="color:#94a3b8;">لا توجد وسائل إيداع مضافة حالياً.</p>`;
+    return;
+  }
+
+  wrap.innerHTML = globalRateBox + methods.map((m, idx) => {
+    const currentRate = Number(m.rate || defaultRate || 155);
+    return `
+      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <strong>${m.name}</strong> <span style="font-size:0.76rem;color:#38bdf8;">(${m.currency || "USD"})</span>
+          <div style="font-size:0.78rem;color:#94a3b8;" dir="ltr">${m.account}</div>
+          <div style="font-size:0.78rem;color:#10b981;margin-top:2px;">السعر الحالي: 1$ = ${currentRate} ل.س</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <input type="number" step="any" min="0.001" id="method-rate-input-${idx}" value="${currentRate}" style="width:85px;background:#050b18;border:1px solid rgba(56,189,248,0.35);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
+          <button type="button" onclick="adminUpdateMethodRate('${m.id}', 'method-rate-input-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">حفظ السعر</button>
+          <button type="button" onclick="deleteDepositMethodById('${m.id}')" style="background:#ef4444;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حذف</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function adminUpdateMethodRate(methodId, inputId) {
+  const raw = document.getElementById(inputId)?.value;
+  const nextRate = parseFloat(raw);
+  if (Number.isNaN(nextRate) || nextRate <= 0) {
+    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
+    return;
+  }
+
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = getDB("depositMethods", fallback) || [];
+  const updated = methods.map(m => (m.id === methodId ? { ...m, rate: nextRate } : m));
+  setDB("depositMethods", updated);
+  renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
+  alert(`✅ تم تحديث سعر الصرف إلى ${nextRate} ل.س.`);
+}
+
+function adminApplyGlobalDepositRate() {
+  const raw = document.getElementById("admin-global-deposit-rate")?.value;
+  const nextRate = parseFloat(raw);
+  if (Number.isNaN(nextRate) || nextRate <= 0) {
+    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
+    return;
+  }
+
+  setDB("global_deposit_rate", nextRate);
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = getDB("depositMethods", fallback) || [];
+  const updated = methods.map(m => ({ ...m, rate: nextRate }));
+  setDB("depositMethods", updated);
+
+  renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
+  alert(`✅ تم تطبيق سعر الصرف (${nextRate} ل.س) على جميع وسائل الإيداع.`);
 }
 
 function deleteDepositMethodById(id) {
@@ -794,6 +858,7 @@ function deleteDepositMethodById(id) {
   const methods = (getDB("depositMethods", fallback) || []).filter(m => m.id !== id);
   setDB("depositMethods", methods);
   renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
 }
 
 // --- إعدادات المتجر ---
@@ -829,7 +894,7 @@ function handleSiteSettingsUpdate(e) {
   alert("✅ تم حفظ إعدادات المتجر بنجاح.");
 }
 
-// --- إضافة نهاية ملف لوحة إدارة النظام: مزامنة المستخدمين والحظر والحذف مع Cloudflare Worker ---
+// --- مزامنة المستخدمين والحظر والحذف مع Cloudflare Worker ---
 (function attachAdminWorkerSync() {
   const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 
