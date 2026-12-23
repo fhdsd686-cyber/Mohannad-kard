@@ -299,6 +299,19 @@ function loadSupplierSettingsForm() {
   refreshAdminSelectors();
 }
 
+function saveSupplierCredentialsOnly() {
+  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
+  const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
+  if (!apiUrl) {
+    alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
+    return false;
+  }
+  setDB("supplier_api_url", apiUrl);
+  setDB("supplier_api_key", apiKey);
+  alert("✅ تم حفظ رابط ومفتاح المورد بنجاح.");
+  return true;
+}
+
 function extractServicesArray(payload) {
   if (Array.isArray(payload)) return payload;
   if (!payload || typeof payload !== "object") return [];
@@ -312,7 +325,7 @@ function extractServicesArray(payload) {
 }
 
 async function fetchFromExternalSupplierAPI() {
-  let apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
+  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
   const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
   const infoEl = document.getElementById("supplier-results-info");
   const listEl = document.getElementById("supplier-results-container");
@@ -320,11 +333,6 @@ async function fetchFromExternalSupplierAPI() {
   if (!apiUrl) {
     alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
     return;
-  }
-
-  apiUrl = apiUrl.replace(/^https?:\/\//i, m => m.toLowerCase());
-  if (!/^https?:\/\//i.test(apiUrl)) {
-    apiUrl = "https://" + apiUrl;
   }
 
   setDB("supplier_api_url", apiUrl);
@@ -335,14 +343,22 @@ async function fetchFromExternalSupplierAPI() {
     : { type: "rest_generic", productsUrl: apiUrl, token: apiKey };
 
   let targetFetchUrl = cfg.productsUrl;
-  if (cfg.type === "smm_panel" && apiKey) {
-    const sep = targetFetchUrl.includes("?") ? "&" : "?";
-    targetFetchUrl = `${targetFetchUrl}${sep}key=${encodeURIComponent(apiKey)}&action=services`;
-  }
+  try {
+    const uObj = new URL(targetFetchUrl);
+    if (cfg.type === "smm_panel" && apiKey) {
+      if (!uObj.searchParams.has("key")) uObj.searchParams.set("key", apiKey);
+      if (!uObj.searchParams.has("action")) uObj.searchParams.set("action", "services");
+    } else if (apiKey) {
+      if (!uObj.searchParams.has("api_token")) uObj.searchParams.set("api_token", apiKey);
+      if (!uObj.searchParams.has("token")) uObj.searchParams.set("token", apiKey);
+    }
+    targetFetchUrl = uObj.toString();
+  } catch (e) {}
 
-  const workerBase = (typeof SUPPLIER_WORKER_URL !== "undefined" && SUPPLIER_WORKER_URL)
+  const workerBase = typeof SUPPLIER_WORKER_URL !== "undefined"
     ? SUPPLIER_WORKER_URL
     : "https://rapid-dew-4b71.fhdsd686.workers.dev";
+
   const proxyUrl = `${workerBase}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
 
   if (infoEl) infoEl.innerText = "⏳ جاري الاتصال بـ API وجلب الخدمات...";
@@ -350,20 +366,26 @@ async function fetchFromExternalSupplierAPI() {
 
   try {
     const res = await fetch(proxyUrl, {
-      method: "GET",
-      cache: "no-store"
+      headers: {
+        "Accept": "application/json, text/plain, */*",
+        "api-token": apiKey,
+        "x-api-key": apiKey,
+        "Authorization": apiKey ? `Bearer ${apiKey}` : ""
+      }
     });
     const rawText = await res.text();
     let parsed = null;
     try {
       parsed = JSON.parse(rawText);
     } catch (e) {
-      throw new Error(`الرد ليس بصيغة JSON صحيحة (رمز الحالة: ${res.status}).`);
+      throw new Error(`الرد ليس بصيغة JSON صحيحة (HTTP ${res.status}).`);
     }
 
     if (!res.ok) {
-      const msg = (parsed && (parsed.error || parsed.message)) || `فشل الطلب برمز ${res.status}`;
-      throw new Error(msg);
+      const serverMsg =
+        (parsed && (parsed.message || parsed.error || parsed.msg)) ||
+        `فشل الطلب برمز ${res.status}`;
+      throw new Error(`فشل الطلب برمز ${res.status} (${serverMsg})`);
     }
 
     const services = extractServicesArray(parsed);
@@ -389,9 +411,8 @@ async function fetchFromExternalSupplierAPI() {
     }
     searchSupplierCatalog();
   } catch (err) {
-    const reason = err && err.message ? err.message : "Failed to fetch";
-    if (infoEl) infoEl.innerText = `⚠️ تعذر جلب الخدمات: ${reason}`;
-    alert(`⚠️ تعذر جلب الخدمات من الرابط:\n${reason}`);
+    if (infoEl) infoEl.innerText = `⚠️ تعذر جلب الخدمات: ${err.message}`;
+    alert(`⚠️ تعذر جلب الخدمات من الرابط:\n${err.message}`);
   }
 }
 
