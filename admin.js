@@ -348,9 +348,6 @@ async function fetchFromExternalSupplierAPI() {
     if (cfg.type === "smm_panel" && apiKey) {
       if (!uObj.searchParams.has("key")) uObj.searchParams.set("key", apiKey);
       if (!uObj.searchParams.has("action")) uObj.searchParams.set("action", "services");
-    } else if (apiKey) {
-      if (!uObj.searchParams.has("api_token")) uObj.searchParams.set("api_token", apiKey);
-      if (!uObj.searchParams.has("token")) uObj.searchParams.set("token", apiKey);
     }
     targetFetchUrl = uObj.toString();
   } catch (e) {}
@@ -368,9 +365,7 @@ async function fetchFromExternalSupplierAPI() {
     const res = await fetch(proxyUrl, {
       headers: {
         "Accept": "application/json, text/plain, */*",
-        "api-token": apiKey,
-        "x-api-key": apiKey,
-        "Authorization": apiKey ? `Bearer ${apiKey}` : ""
+        "api-token": apiKey
       }
     });
     const rawText = await res.text();
@@ -378,7 +373,8 @@ async function fetchFromExternalSupplierAPI() {
     try {
       parsed = JSON.parse(rawText);
     } catch (e) {
-      throw new Error(`الرد ليس بصيغة JSON صحيحة (HTTP ${res.status}).`);
+      const preview = rawText.replace(/\s+/g, " ").trim().slice(0, 200);
+      throw new Error(`الرد ليس بصيغة JSON صحيحة (HTTP ${res.status}): ${preview || "رد فارغ"}`);
     }
 
     if (!res.ok) {
