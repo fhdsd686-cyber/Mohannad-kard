@@ -533,7 +533,6 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
-
 // --- admin.js (الجزء 2/2: المستخدمون، طلبات الإيداع مع موافقة/إلغاء، طرق الإيداع، الإعدادات، والمزامنة) ---
 
 const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
@@ -794,8 +793,12 @@ async function renderDepositRequests() {
 
   const localReqs = getDB("deposit_requests", []) || [];
   const remoteReqs = await fetchRemoteDepositRequests();
-  const reqs = Array.isArray(remoteReqs) ? mergeDepositRequestsLists(localReqs, remoteReqs) : localReqs;
-  if (Array.isArray(remoteReqs) && reqs.length) {
+
+  const reqs = Array.isArray(remoteReqs)
+    ? (remoteReqs.length ? mergeDepositRequestsLists([], remoteReqs) : [])
+    : localReqs;
+
+  if (Array.isArray(remoteReqs)) {
     setDB("deposit_requests", reqs);
   }
 
