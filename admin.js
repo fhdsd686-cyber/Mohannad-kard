@@ -1,4 +1,4 @@
-// --- admin.js (لوحة الإدارة الكاملة + ربط API للمواقع + خصم الجملة العام والخاص + تعديل سعر صرف الإيداع) ---
+// --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
 
 let supplierCatalogCache = [];
 
@@ -106,7 +106,7 @@ function renderAdminStats() {
   const deposits = getDB("deposit_requests", []) || [];
   const totalSales = orders.reduce((s, o) => s + Number(o.price || 0), 0);
   const approvedDeposits = deposits
-    .filter(d => d && String(d.status || "").includes("مقبول"))
+    .filter(d => d && (String(d.status || "").includes("مقبول") || String(d.status || "").includes("موافق")))
     .reduce((s, d) => s + Number(d.amountUSD !== undefined ? d.amountUSD : (d.amount || 0)), 0);
 
   if (document.getElementById("stat-sales")) document.getElementById("stat-sales").innerText = `$${totalSales.toFixed(2)}`;
@@ -533,6 +533,71 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
+// --- admin.js (الجزء 2/2: المستخدمون، طلبات الإيداع مع موافقة/إلغاء، طرق الإيداع، الإعدادات، والمزامنة) ---
+
+const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
+  ? SUPPLIER_WORKER_URL
+  : "https://rapid-dew-4b71.fhdsd686.workers.dev";
+
+async function syncUserBalanceToWorker(identifier, balanceUSD) {
+  if (!identifier) return;
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "set_user_balance",
+        identifier,
+        balanceUSD: Number(Number(balanceUSD || 0).toFixed(3))
+      })
+    });
+  } catch (e) {}
+}
+
+function applyBalanceToAllStores(identifier, deltaUSD) {
+  const kLower = String(identifier || "").toLowerCase().trim();
+  if (!kLower) return { balanceUSD: null, matchedIdentifier: "" };
+  let updatedBalance = null;
+  let matchedIdentifier = String(identifier || "").trim();
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (u && ((u.email && u.email.toLowerCase() === kLower) || (u.name && u.name.toLowerCase() === kLower))) {
+      const nextB = Number(((Number(u.balanceUSD ?? u.balance ?? 0) + Number(deltaUSD || 0))).toFixed(3));
+      u.balanceUSD = nextB;
+      u.balance = nextB;
+      updatedBalance = nextB;
+      matchedIdentifier = u.email || u.name || matchedIdentifier;
+    }
+  });
+  setDB("cloud_users_registry", regObj);
+
+  const activeUsers = getDB("users", []);
+  if (Array.isArray(activeUsers) && activeUsers.length) {
+    let changedSession = false;
+    const nextUsers = activeUsers.map(au => {
+      if (!au) return au;
+      const match = (au.email && au.email.toLowerCase() === kLower) || (au.name && au.name.toLowerCase() === kLower);
+      if (match) {
+        const nextB = updatedBalance !== null
+          ? updatedBalance
+          : Number(((Number(au.balanceUSD ?? au.balance ?? 0) + Number(deltaUSD || 0))).toFixed(3));
+        updatedBalance = nextB;
+        matchedIdentifier = au.email || au.name || matchedIdentifier;
+        changedSession = true;
+        return { ...au, balanceUSD: nextB, balance: nextB };
+      }
+      return au;
+    });
+    if (changedSession) {
+      setDB("users", nextUsers);
+      if (typeof updateUserUI === "function") updateUserUI();
+    }
+  }
+
+  return { balanceUSD: updatedBalance, matchedIdentifier };
+}
 
 // --- المستخدمون وخصم الجملة ---
 function renderAdminUsersList() {
@@ -569,7 +634,7 @@ function renderAdminUsersList() {
         <div>
           <strong>${u.fullname || u.name}</strong> <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
           <div style="font-size:0.76rem;color:#94a3b8;" dir="ltr">${u.email || ""}</div>
-          <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD || 0).toFixed(3)}</div>
+          <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD ?? u.balance ?? 0).toFixed(3)}</div>
           <div style="font-size:0.76rem;color:#10b981;margin-top:2px;">خصم الجملة المطبق: ${currentDisc}% ${hasCustom ? "(خاص)" : "(عام)"}</div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
@@ -650,27 +715,10 @@ function submitUserUpgrade() {
   alert(updated ? `✅ تم تحديث المستوى إلى ${role}.` : "⚠️ لم يتم العثور على المستخدم.");
 }
 
-function adminAdjustUserBalance(keyVal, deltaUSD) {
-  const kLower = String(keyVal || "").toLowerCase().trim();
-  const regObj = getDB("cloud_users_registry", {}) || {};
-  Object.keys(regObj).forEach(k => {
-    const u = regObj[k];
-    if (u && ((u.email && u.email.toLowerCase() === kLower) || (u.name && u.name.toLowerCase() === kLower))) {
-      u.balanceUSD = Number(((Number(u.balanceUSD || 0) + Number(deltaUSD || 0))).toFixed(3));
-      u.balance = u.balanceUSD;
-    }
-  });
-  setDB("cloud_users_registry", regObj);
-
-  const activeUsers = getDB("users", []);
-  if (Array.isArray(activeUsers) && activeUsers[0]) {
-    const au = activeUsers[0];
-    if ((au.email && au.email.toLowerCase() === kLower) || (au.name && au.name.toLowerCase() === kLower)) {
-      au.balanceUSD = Number(((Number(au.balanceUSD || 0) + Number(deltaUSD || 0))).toFixed(3));
-      au.balance = au.balanceUSD;
-      setDB("users", activeUsers);
-      if (typeof updateUserUI === "function") updateUserUI();
-    }
+async function adminAdjustUserBalance(keyVal, deltaUSD) {
+  const res = applyBalanceToAllStores(keyVal, deltaUSD);
+  if (res.balanceUSD !== null) {
+    await syncUserBalanceToWorker(res.matchedIdentifier || keyVal, res.balanceUSD);
   }
   renderAdminUsersList();
 }
@@ -689,62 +737,135 @@ function adminToggleBanUser(keyVal, shouldBan) {
   renderAdminUsersList();
 }
 
-// --- طلبات وطرق الإيداع وسعر الصرف ---
-function renderDepositRequests() {
-  const wrap = document.getElementById("deposit-requests-container");
+// --- طلبات الإيداع مع موافقة وإلغاء ومزامنة مع Worker ---
+async function fetchRemoteDepositRequests() {
+  try {
+    const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=deposits&_t=${Date.now()}`, {
+      method: "GET",
+      cache: "no-store"
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (Array.isArray(data?.deposits)) return data.deposits;
+    if (Array.isArray(data?.deposit_requests)) return data.deposit_requests;
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function syncDepositStatusToWorker(requestObj, statusText, newBalanceUSD = null) {
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "update_deposit_request",
+        requestId: requestObj.id,
+        id: requestObj.id,
+        status: statusText,
+        userEmail: requestObj.userEmail || "",
+        userName: requestObj.userName || "",
+        amountUSD: Number(requestObj.amountUSD ?? requestObj.amount ?? 0),
+        newBalanceUSD
+      })
+    });
+  } catch (e) {}
+}
+
+function mergeDepositRequestsLists(localReqs, remoteReqs) {
+  const map = new Map();
+  const put = (item) => {
+    if (!item || typeof item !== "object") return;
+    const key = String(item.id || `${item.userEmail || item.userName || ""}_${item.date || ""}`);
+    if (!key) return;
+    const prev = map.get(key) || {};
+    map.set(key, { ...prev, ...item });
+  };
+  (Array.isArray(remoteReqs) ? remoteReqs : []).forEach(put);
+  (Array.isArray(localReqs) ? localReqs : []).forEach(put);
+  return Array.from(map.values());
+}
+
+async function renderDepositRequests() {
+  const wrap = document.getElementById("deposit-requests-container") || document.getElementById("admin-deposits-list");
   if (!wrap) return;
-  const reqs = getDB("deposit_requests", []) || [];
+
+  const localReqs = getDB("deposit_requests", []) || [];
+  const remoteReqs = await fetchRemoteDepositRequests();
+  const reqs = Array.isArray(remoteReqs) ? mergeDepositRequestsLists(localReqs, remoteReqs) : localReqs;
+  if (Array.isArray(remoteReqs) && reqs.length) {
+    setDB("deposit_requests", reqs);
+  }
+
   if (!reqs.length) {
     wrap.innerHTML = `<p style="color:#94a3b8;">لا توجد طلبات إيداع حالياً.</p>`;
     return;
   }
 
-  wrap.innerHTML = reqs.map(r => `
-    <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>${r.userName || "مستخدم"}</strong>
-        <span style="font-size:0.78rem;color:#38bdf8;">${r.status || "معلق"}</span>
-      </div>
-      <div style="font-size:0.8rem;color:#cbd5e1;margin-top:4px;">الوسيلة: ${r.methodName} | المبلغ: $${Number(r.amountUSD || 0).toFixed(2)}</div>
-      <div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;">المرسل: ${r.sender || ""} | ${r.date || ""}</div>
-      ${r.receipt ? `<img src="${r.receipt}" alt="إشعار" style="max-width:160px;max-height:140px;border-radius:8px;margin-top:8px;display:block;">` : ""}
-      ${String(r.status || "") === "معلق" ? `
-        <div style="display:flex;gap:8px;margin-top:10px;">
-          <button type="button" onclick="approveDepositRequest('${r.id}')" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">قبول وإضافة الرصيد</button>
-          <button type="button" onclick="rejectDepositRequest('${r.id}')" style="background:#ef4444;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">رفض</button>
+  wrap.innerHTML = reqs.map(r => {
+    const statusStr = String(r.status || "معلق").trim();
+    const isPending = statusStr === "معلق";
+    return `
+      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong>${r.userName || "مستخدم"}</strong>
+          <span style="font-size:0.78rem;color:#38bdf8;">${statusStr}</span>
         </div>
-      ` : ""}
-    </div>
-  `).join("");
+        <div style="font-size:0.8rem;color:#cbd5e1;margin-top:4px;">الوسيلة: ${r.methodName || ""} | المبلغ: $${Number(r.amountUSD ?? r.amount ?? 0).toFixed(2)}</div>
+        <div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;">المرسل: ${r.sender || ""} | ${r.date || ""}</div>
+        ${r.note ? `<div style="font-size:0.76rem;color:#94a3b8;margin-top:2px;">ملاحظة: ${r.note}</div>` : ""}
+        ${r.receipt ? `<img src="${r.receipt}" alt="إشعار" style="max-width:160px;max-height:140px;border-radius:8px;margin-top:8px;display:block;">` : ""}
+        ${isPending ? `
+          <div style="display:flex;gap:8px;margin-top:10px;">
+            <button type="button" onclick="approveDepositRequest('${r.id}')" style="background:#10b981;color:#fff;border:none;padding:6px 14px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">موافقة</button>
+            <button type="button" onclick="rejectDepositRequest('${r.id}')" style="background:#ef4444;color:#fff;border:none;padding:6px 14px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">إلغاء</button>
+          </div>
+        ` : ""}
+      </div>
+    `;
+  }).join("");
 }
 
-function approveDepositRequest(reqId) {
+async function approveDepositRequest(reqId) {
   const reqs = getDB("deposit_requests", []) || [];
-  const target = reqs.find(r => r.id === reqId);
-  if (!target || target.status !== "معلق") return;
+  const target = reqs.find(r => String(r.id) === String(reqId));
+  if (!target) return;
 
   target.status = "مقبول ✓";
   setDB("deposit_requests", reqs);
 
   const addAmt = Number(target.amountUSD !== undefined ? target.amountUSD : (target.amount || 0));
-  const uKey = (target.userEmail || target.userName || "").toLowerCase().trim();
+  const uKey = (target.userEmail || target.userName || "").trim();
+  let nextBal = null;
   if (uKey && addAmt > 0) {
-    adminAdjustUserBalance(uKey, addAmt);
+    const applied = applyBalanceToAllStores(uKey, addAmt);
+    nextBal = applied.balanceUSD;
+    if (nextBal !== null) {
+      await syncUserBalanceToWorker(applied.matchedIdentifier || uKey, nextBal);
+    }
   }
+
+  await syncDepositStatusToWorker(target, "مقبول ✓", nextBal);
   renderDepositRequests();
   renderAdminStats();
   alert("✅ تم قبول طلب الإيداع وإضافة الرصيد.");
 }
 
-function rejectDepositRequest(reqId) {
+async function rejectDepositRequest(reqId) {
   const reqs = getDB("deposit_requests", []) || [];
-  const target = reqs.find(r => r.id === reqId);
+  const target = reqs.find(r => String(r.id) === String(reqId));
   if (!target) return;
-  target.status = "مرفوض ✕";
+
+  target.status = "ملغي ✕";
   setDB("deposit_requests", reqs);
+
+  await syncDepositStatusToWorker(target, "ملغي ✕", null);
   renderDepositRequests();
+  renderAdminStats();
 }
 
+// --- طرق الإيداع وسعر الصرف ---
 function handleAddDepositMethod(e) {
   e.preventDefault();
   const name = (document.getElementById("method-name")?.value || "").trim();
@@ -894,13 +1015,11 @@ function handleSiteSettingsUpdate(e) {
   alert("✅ تم حفظ إعدادات المتجر بنجاح.");
 }
 
-// --- مزامنة المستخدمين والحظر والحذف مع Cloudflare Worker ---
+// --- مزامنة المستخدمين وطلبات الإيداع مع Cloudflare Worker ---
 (function attachAdminWorkerSync() {
-  const WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
-
   async function fetchRemoteUsersSafely() {
     try {
-      const res = await fetch(`${WORKER_URL}/?action=users`, {
+      const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=users&_t=${Date.now()}`, {
         method: "GET",
         cache: "no-store"
       });
@@ -915,7 +1034,7 @@ function handleSiteSettingsUpdate(e) {
   async function sendAdminActionSafely(type, identifier) {
     if (!identifier) return;
     try {
-      await fetch(WORKER_URL, {
+      await fetch(ADMIN_SYNC_WORKER_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ type, identifier })
@@ -994,5 +1113,8 @@ function handleSiteSettingsUpdate(e) {
 
   setTimeout(() => {
     refreshAdminUsersFromKV();
+    if (typeof renderDepositRequests === "function") {
+      renderDepositRequests();
+    }
   }, 500);
 })();
