@@ -533,6 +533,7 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
+
 // --- admin.js (الجزء 2/2: المستخدمون، طلبات الإيداع مع موافقة/إلغاء، طرق الإيداع، الإعدادات، والمزامنة) ---
 
 const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
@@ -1042,51 +1043,59 @@ function handleSiteSettingsUpdate(e) {
     } catch (e) {}
   }
 
-  function mergeWithLocalRegistry(remoteUsers) {
-    if (!Array.isArray(remoteUsers)) return;
-    try {
-      const current = typeof getAccountsRegistry === "function" ? getAccountsRegistry() : [];
-      const merged = typeof mergeUsersLists === "function"
-        ? mergeUsersLists(current, remoteUsers)
-        : remoteUsers;
-      if (typeof saveAccountsRegistry === "function") {
-        saveAccountsRegistry(merged);
+  function applyRemoteUsersToLocal(remoteUsers) {
+    if (!Array.isArray(remoteUsers) || !remoteUsers.length) return;
+
+    const regObj = getDB("cloud_users_registry", {}) || {};
+    remoteUsers.forEach(ru => {
+      if (!ru || typeof ru !== "object") return;
+      const key = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
+      if (!key) return;
+      const prev = regObj[key] || {};
+      const bal = Number(ru.balanceUSD ?? ru.balance ?? prev.balanceUSD ?? prev.balance ?? 0) || 0;
+      regObj[key] = {
+        ...prev,
+        ...ru,
+        balanceUSD: bal,
+        balance: bal
+      };
+    });
+    setDB("cloud_users_registry", regObj);
+
+    const activeUsers = getDB("users", []);
+    if (Array.isArray(activeUsers) && activeUsers.length) {
+      let changed = false;
+      const nextActive = activeUsers.map(au => {
+        if (!au) return au;
+        const auKey = String(au.email || au.name || au.id || "").toLowerCase().trim();
+        const match = remoteUsers.find(ru => {
+          const rk = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
+          return rk && auKey && rk === auKey;
+        });
+        if (match) {
+          const bal = Number(match.balanceUSD ?? match.balance ?? au.balanceUSD ?? au.balance ?? 0) || 0;
+          changed = true;
+          return { ...au, ...match, balanceUSD: bal, balance: bal };
+        }
+        return au;
+      });
+      if (changed) {
+        setDB("users", nextActive);
+        if (typeof updateUserUI === "function") updateUserUI();
       }
-      return merged;
-    } catch (e) {
-      return remoteUsers;
     }
   }
 
   async function refreshAdminUsersFromKV() {
     const remoteUsers = await fetchRemoteUsersSafely();
     if (!remoteUsers) return;
-    mergeWithLocalRegistry(remoteUsers);
+    applyRemoteUsersToLocal(remoteUsers);
+    if (typeof renderAdminUsersList === "function") {
+      try { renderAdminUsersList(); } catch (e) {}
+    }
     if (typeof window.renderUsersTable === "function") {
       try { window.renderUsersTable(); } catch (e) {}
     }
-  }
-
-  if (typeof window.renderUsersTable === "function" && !window.__kvRenderWrapped) {
-    const originalRenderUsers = window.renderUsersTable;
-    window.__kvRenderWrapped = true;
-    window.renderUsersTable = function (...args) {
-      const result = originalRenderUsers.apply(this, args);
-      if (!window.__kvFetchingUsers) {
-        window.__kvFetchingUsers = true;
-        fetchRemoteUsersSafely()
-          .then((remoteUsers) => {
-            if (Array.isArray(remoteUsers)) {
-              mergeWithLocalRegistry(remoteUsers);
-              originalRenderUsers.apply(this, args);
-            }
-          })
-          .finally(() => {
-            window.__kvFetchingUsers = false;
-          });
-      }
-      return result;
-    };
   }
 
   if (typeof window.banUser === "function" && !window.__kvBanWrapped) {
