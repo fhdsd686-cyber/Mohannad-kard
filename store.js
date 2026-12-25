@@ -269,6 +269,33 @@ function checkIncomingNotifications() {
   lastNotifCount = myUnread.length;
 }
 
+function getCurrentUserWholesaleDiscountPercent() {
+  const globalDisc = Number(safeGetDB("global_wholesale_discount_percent", 0) || 0);
+  const users = safeGetDB("users", []);
+  const cur = (Array.isArray(users) && users[0] && users[0].name !== "زائر") ? users[0] : null;
+  if (!cur) return globalDisc;
+
+  if (cur.wholesaleDiscountPercent !== undefined && cur.wholesaleDiscountPercent !== null && cur.wholesaleDiscountPercent !== "") {
+    return Number(cur.wholesaleDiscountPercent) || 0;
+  }
+
+  const regObj = safeGetDB("cloud_users_registry", {}) || {};
+  const curEmail = String(cur.email || "").toLowerCase().trim();
+  const curName = String(cur.name || "").toLowerCase().trim();
+  const found = Object.values(regObj).find(u => {
+    if (!u) return false;
+    const e = String(u.email || "").toLowerCase().trim();
+    const n = String(u.name || "").toLowerCase().trim();
+    return (curEmail && e && e === curEmail) || (curName && n && n === curName);
+  });
+
+  if (found && found.wholesaleDiscountPercent !== undefined && found.wholesaleDiscountPercent !== null && found.wholesaleDiscountPercent !== "") {
+    return Number(found.wholesaleDiscountPercent) || 0;
+  }
+
+  return globalDisc;
+}
+
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
@@ -297,7 +324,11 @@ function calculateProductFinalPrice(product) {
     appliedPercent = Number(product.customPercent);
   }
 
-  return Number((supplierPrice + (supplierPrice * (appliedPercent / 100))).toFixed(5));
+  const priceAfterProfit = supplierPrice + (supplierPrice * (appliedPercent / 100));
+  const wholesaleDisc = Math.min(100, Math.max(0, getCurrentUserWholesaleDiscountPercent()));
+  const finalWithWholesale = priceAfterProfit * (1 - (wholesaleDisc / 100));
+
+  return Number(finalWithWholesale.toFixed(5));
 }
 
 function toggleDisplayCurrency(e) {
@@ -630,7 +661,12 @@ function onPackageSelectChange() {
 
   if (!select) return;
   const opt = select.options[select.selectedIndex];
-  const baseUnitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
+  const allProducts = safeGetDB("products", []) || [];
+  const matchedProduct = opt && opt.value ? allProducts.find(p => String(p.id) === String(opt.value)) : null;
+  const baseUnitUSD = matchedProduct
+    ? calculateProductFinalPrice(matchedProduct)
+    : (opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0);
+
   const totalUSD = tierEl ? (baseUnitUSD * tierVal * qty) : (baseUnitUSD * qty);
   const activeRate = getActiveExchangeRate();
 
@@ -770,7 +806,7 @@ function toggleSidebar(force) {
 }
 
 // ==========================================
-// مزامنة الأقسام والمنتجات والإعلان مع mk_v2_ و Cloudflare Worker
+// مزامنة الأقسام والمنتجات والإعلان والنسب مع mk_v2_ و Cloudflare Worker
 // ==========================================
 (function syncStoreCatalogWithPrefix() {
   const WORKER_URL = SUPPLIER_WORKER_URL;
@@ -845,15 +881,67 @@ function toggleSidebar(force) {
       if (Array.isArray(data?.products)) {
         writePrefixed("products", data.products);
       }
-      if (data?.settings && typeof data.settings === "object") {
+
+      const srcSettings = (data?.settings && typeof data.settings === "object") ? data.settings : data;
+      if (srcSettings && typeof srcSettings === "object") {
         const curSettings = safeGetDB("site_settings", {}) || {};
-        const nextSettings = { ...curSettings, ...data.settings };
-        if (Array.isArray(data.settings.banners) && data.settings.banners.length > 0) {
-          nextSettings.banners = data.settings.banners;
+        const nextSettings = { ...curSettings, ...srcSettings };
+        if (Array.isArray(srcSettings.banners) && srcSettings.banners.length > 0) {
+          nextSettings.banners = srcSettings.banners;
         }
         writePrefixed("site_settings", nextSettings);
+
+        if (srcSettings.global_profit_percent !== undefined) {
+          writePrefixed("global_profit_percent", Number(srcSettings.global_profit_percent) || 0);
+        }
+        if (srcSettings.category_profit_percents && typeof srcSettings.category_profit_percents === "object") {
+          writePrefixed("category_profit_percents", srcSettings.category_profit_percents);
+        }
+        if (srcSettings.global_wholesale_discount_percent !== undefined) {
+          writePrefixed("global_wholesale_discount_percent", Number(srcSettings.global_wholesale_discount_percent) || 0);
+        }
+        if (srcSettings.global_deposit_rate !== undefined && Number(srcSettings.global_deposit_rate) > 0) {
+          writePrefixed("global_deposit_rate", Number(srcSettings.global_deposit_rate));
+        }
+
         if (typeof loadSiteSettings === "function") loadSiteSettings();
+        if (typeof updateUserUI === "function") updateUserUI();
       }
+
+      try {
+        const uRes = await fetch(`${WORKER_URL}/?action=users&_t=${Date.now()}`, {
+          method: "GET",
+          cache: "no-store"
+        });
+        if (uRes.ok) {
+          const uData = await uRes.json();
+          if (Array.isArray(uData?.users) && uData.users.length) {
+            const regObj = safeGetDB("cloud_users_registry", {}) || {};
+            uData.users.forEach(ru => {
+              if (!ru) return;
+              const k = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
+              if (k) regObj[k] = { ...(regObj[k] || {}), ...ru };
+            });
+            writePrefixed("cloud_users_registry", regObj);
+
+            const localUsers = safeGetDB("users", []);
+            if (Array.isArray(localUsers) && localUsers[0]) {
+              const au = localUsers[0];
+              const match = uData.users.find(ru =>
+                (au.email && ru.email && String(ru.email).toLowerCase().trim() === String(au.email).toLowerCase().trim()) ||
+                (au.name && ru.name && String(ru.name).toLowerCase().trim() === String(au.name).toLowerCase().trim())
+              );
+              if (match) {
+                localUsers[0] = { ...au, ...match };
+                writePrefixed("users", localUsers);
+                if (typeof updateUserUI === "function") updateUserUI();
+              }
+            }
+          }
+        }
+      } catch (e) {}
+
+      if (typeof onPackageSelectChange === "function") onPackageSelectChange();
 
       if (typeof renderCategories === "function") {
         const prodView = document.getElementById("products-view");
@@ -961,6 +1049,7 @@ function toggleSidebar(force) {
       localUsers[0].banned = isBanned;
       localUsers[0].isBanned = isBanned;
       if (found.balanceUSD !== undefined) localUsers[0].balanceUSD = Number(found.balanceUSD);
+      if (found.wholesaleDiscountPercent !== undefined) localUsers[0].wholesaleDiscountPercent = found.wholesaleDiscountPercent;
       safeSetDB("users", localUsers);
       if (typeof updateUserUI === "function") updateUserUI();
     }
