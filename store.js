@@ -609,11 +609,13 @@ function onPackageSelectChange() {
   const sypPill = document.getElementById("srv-price-syp-pill");
   const qtyInput = document.getElementById("srv-qty-input");
   const qty = qtyInput ? Math.max(1, parseFloat(qtyInput.value || "1") || 1) : 1;
+  const tierEl = document.getElementById("srv-balance-tier-select");
+  const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
 
   if (!select) return;
   const opt = select.options[select.selectedIndex];
   const baseUnitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
-  const totalUSD = baseUnitUSD * qty;
+  const totalUSD = tierEl ? (baseUnitUSD * tierVal * qty) : (baseUnitUSD * qty);
   const activeRate = getActiveExchangeRate();
 
   if (display) display.innerText = formatStoreAmount(totalUSD);
@@ -647,7 +649,7 @@ async function handleServiceOrder(e, catId, catName) {
   const orderQty = isBal ? 1 : Math.max(1, parseFloat(qtyInput?.value || "1") || 1);
   const tierEl = document.getElementById("srv-balance-tier-select");
   const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
-  const totalPrice = Number((calculateProductFinalPrice(product) * orderQty).toFixed(3));
+  const totalPrice = Number((calculateProductFinalPrice(product) * (tierEl ? tierVal : 1) * orderQty).toFixed(3));
 
   if ((users[0].balanceUSD || 0) < totalPrice) {
     alert("⚠️ رصيدك لا يكفي لإتمام الطلب.");
