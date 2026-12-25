@@ -1,6 +1,88 @@
 // --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
 
 let supplierCatalogCache = [];
+const USER_BAN_RESTRICTED_MESSAGE = "تم تقييد حسابك من الإدارة";
+
+function isUserBannedAccount(u) {
+  if (!u || typeof u !== "object") return false;
+  return Boolean(u.banned === true || u.isBanned === true);
+}
+
+function getBannedUserForCurrentSession() {
+  const users = getDB("users", []);
+  const cur = Array.isArray(users) && users[0] ? users[0] : null;
+  if (!cur || !cur.name || cur.name === "زائر") return null;
+
+  if (isUserBannedAccount(cur)) return cur;
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  const curEmail = String(cur.email || "").toLowerCase().trim();
+  const curName = String(cur.name || "").toLowerCase().trim();
+  const matched = Object.values(regObj).find(u => {
+    if (!u) return false;
+    const e = String(u.email || "").toLowerCase().trim();
+    const n = String(u.name || "").toLowerCase().trim();
+    return (curEmail && e && e === curEmail) || (curName && n && n === curName);
+  });
+
+  if (matched && isUserBannedAccount(matched)) return matched;
+  return null;
+}
+
+function enforceActiveUserBanLock() {
+  const bannedUser = getBannedUserForCurrentSession();
+  let overlay = document.getElementById("mk-user-ban-lock-overlay");
+
+  if (!bannedUser) {
+    if (overlay) overlay.remove();
+    return false;
+  }
+
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "mk-user-ban-lock-overlay";
+    overlay.style.cssText =
+      "position:fixed;inset:0;z-index:999999;background:rgba(5,11,24,0.97);color:#fff;display:flex;align-items:center;justify-content:center;padding:20px;text-align:center;";
+    overlay.innerHTML = `
+      <div style="max-width:420px;width:100%;background:#0c1527;border:1px solid rgba(239,68,68,0.5);border-radius:18px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.6);">
+        <div style="font-size:2.2rem;margin-bottom:10px;">⛔</div>
+        <h3 id="mk-ban-modal-title" style="margin:0 0 10px;color:#ef4444;font-size:1.2rem;">${USER_BAN_RESTRICTED_MESSAGE}</h3>
+        <p style="margin:0 0 18px;color:#cbd5e1;font-size:0.88rem;line-height:1.7;">
+          لا يمكنك استخدام خدمات الموقع أو الشراء أو الإيداع حتى يتم رفع الحظر.
+        </p>
+        <button type="button" onclick="if(typeof logoutUser==='function'){logoutUser();}else{localStorage.removeItem('mk_v2_users');localStorage.removeItem('users');location.reload();}" style="background:#ef4444;color:#fff;border:none;padding:10px 18px;border-radius:10px;font-weight:700;cursor:pointer;">تسجيل الخروج</button>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+  } else {
+    const titleEl = overlay.querySelector("#mk-ban-modal-title");
+    if (titleEl) titleEl.textContent = USER_BAN_RESTRICTED_MESSAGE;
+  }
+  return true;
+}
+
+(function installBanGuardOnStoreActions() {
+  const guardedFnNames = [
+    "openCategory",
+    "handleServiceOrder",
+    "openDepositModal",
+    "handleDepositSubmit",
+    "openFeatureModal"
+  ];
+
+  guardedFnNames.forEach(fnName => {
+    if (typeof window[fnName] === "function" && !window["__banWrapped_" + fnName]) {
+      const orig = window[fnName];
+      window["__banWrapped_" + fnName] = function (...args) {
+        if (enforceActiveUserBanLock()) {
+          alert(USER_BAN_RESTRICTED_MESSAGE);
+          return;
+        }
+        return orig.apply(this, args);
+      };
+    }
+  });
+})();
 
 function openAdminPanel() {
   if (typeof toggleSidebar === "function") toggleSidebar(false);
@@ -554,6 +636,21 @@ async function syncUserBalanceToWorker(identifier, balanceUSD) {
   } catch (e) {}
 }
 
+async function syncUserBanToWorker(identifier, banned) {
+  if (!identifier) return;
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "ban_user",
+        identifier,
+        banned: Boolean(banned)
+      })
+    });
+  } catch (e) {}
+}
+
 function applyBalanceToAllStores(identifier, deltaUSD) {
   const kLower = String(identifier || "").toLowerCase().trim();
   if (!kLower) return { balanceUSD: null, matchedIdentifier: "" };
@@ -626,13 +723,19 @@ function renderAdminUsersList() {
   }
 
   wrap.innerHTML = globalBoxHTML + list.map((u, idx) => {
-    const safeKey = (u.email || u.name || "").replace(/'/g, "\\'");
+    const rawKey = String(u.email || u.name || u.id || "");
+    const safeKey = rawKey.replace(/'/g, "\\'");
+    const encKey = encodeURIComponent(rawKey);
+    const encName = encodeURIComponent(String(u.fullname || u.name || ""));
+    const encEmail = encodeURIComponent(String(u.email || ""));
+    const bannedNow = isUserBannedAccount(u);
     const hasCustom = u.wholesaleDiscountPercent !== undefined && u.wholesaleDiscountPercent !== null && u.wholesaleDiscountPercent !== "";
     const currentDisc = hasCustom ? Number(u.wholesaleDiscountPercent) : globalWholesale;
     return `
       <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <div>
           <strong>${u.fullname || u.name}</strong> <span style="font-size:0.75rem;color:#fbbf24;">(${u.role || "عضو"})</span>
+          ${bannedNow ? `<span style="font-size:0.74rem;color:#ef4444;font-weight:700;margin-right:6px;">[${USER_BAN_RESTRICTED_MESSAGE}]</span>` : ""}
           <div style="font-size:0.76rem;color:#94a3b8;" dir="ltr">${u.email || ""}</div>
           <div style="font-size:0.8rem;color:#38bdf8;margin-top:3px;">الرصيد: $${Number(u.balanceUSD ?? u.balance ?? 0).toFixed(3)}</div>
           <div style="font-size:0.76rem;color:#10b981;margin-top:2px;">خصم الجملة المطبق: ${currentDisc}% ${hasCustom ? "(خاص)" : "(عام)"}</div>
@@ -640,8 +743,10 @@ function renderAdminUsersList() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <input type="number" step="any" min="0" max="100" id="user-disc-${idx}" value="${hasCustom ? u.wholesaleDiscountPercent : ""}" placeholder="عام ${globalWholesale}%" style="width:82px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
           <button type="button" onclick="adminSetUserDiscount('${safeKey}', 'user-disc-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حفظ</button>
+          <button type="button" onclick="if(typeof viewUserAccountDetails==='function')viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#6366f1;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">البيانات</button>
+          <button type="button" onclick="if(typeof changeUserBalanceAdmin==='function')changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#f59e0b;color:#050b18;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
           <button type="button" onclick="adminAdjustUserBalance('${safeKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
-          <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!u.banned})" style="background:${u.banned ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${u.banned ? "فك الحظر" : "حظر"}</button>
+          <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!bannedNow})" style="background:${bannedNow ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${bannedNow ? "فك الحظر" : "حظر"}</button>
         </div>
       </div>
     `;
@@ -723,18 +828,40 @@ async function adminAdjustUserBalance(keyVal, deltaUSD) {
   renderAdminUsersList();
 }
 
-function adminToggleBanUser(keyVal, shouldBan) {
+async function adminToggleBanUser(keyVal, shouldBan) {
   const kLower = String(keyVal || "").toLowerCase().trim();
+  const banFlag = Boolean(shouldBan);
+  let matchedId = String(keyVal || "").trim();
+
   const regObj = getDB("cloud_users_registry", {}) || {};
   Object.keys(regObj).forEach(k => {
     const u = regObj[k];
     if (u && ((u.email && u.email.toLowerCase() === kLower) || (u.name && u.name.toLowerCase() === kLower))) {
-      u.banned = Boolean(shouldBan);
-      u.isBanned = Boolean(shouldBan);
+      u.banned = banFlag;
+      u.isBanned = banFlag;
+      matchedId = u.email || u.name || matchedId;
     }
   });
   setDB("cloud_users_registry", regObj);
+
+  const activeUsers = getDB("users", []);
+  if (Array.isArray(activeUsers) && activeUsers.length) {
+    const nextUsers = activeUsers.map(au => {
+      if (!au) return au;
+      const match = (au.email && au.email.toLowerCase() === kLower) || (au.name && au.name.toLowerCase() === kLower);
+      if (match) {
+        matchedId = au.email || au.name || matchedId;
+        return { ...au, banned: banFlag, isBanned: banFlag };
+      }
+      return au;
+    });
+    setDB("users", nextUsers);
+  }
+
+  await syncUserBanToWorker(matchedId, banFlag);
+  enforceActiveUserBanLock();
   renderAdminUsersList();
+  alert(banFlag ? `✅ ${USER_BAN_RESTRICTED_MESSAGE}` : "✅ تم رفع الحظر عن الحساب.");
 }
 
 // --- طلبات الإيداع مع موافقة وإلغاء ومزامنة مع Worker ---
@@ -793,12 +920,8 @@ async function renderDepositRequests() {
 
   const localReqs = getDB("deposit_requests", []) || [];
   const remoteReqs = await fetchRemoteDepositRequests();
-
-  const reqs = Array.isArray(remoteReqs)
-    ? (remoteReqs.length ? mergeDepositRequestsLists([], remoteReqs) : [])
-    : localReqs;
-
-  if (Array.isArray(remoteReqs)) {
+  const reqs = Array.isArray(remoteReqs) ? mergeDepositRequestsLists(localReqs, remoteReqs) : localReqs;
+  if (Array.isArray(remoteReqs) && reqs.length) {
     setDB("deposit_requests", reqs);
   }
 
@@ -1056,11 +1179,14 @@ function handleSiteSettingsUpdate(e) {
       if (!key) return;
       const prev = regObj[key] || {};
       const bal = Number(ru.balanceUSD ?? ru.balance ?? prev.balanceUSD ?? prev.balance ?? 0) || 0;
+      const banFlag = Boolean(ru.banned === true || ru.isBanned === true || prev.banned === true || prev.isBanned === true);
       regObj[key] = {
         ...prev,
         ...ru,
         balanceUSD: bal,
-        balance: bal
+        balance: bal,
+        banned: banFlag,
+        isBanned: banFlag
       };
     });
     setDB("cloud_users_registry", regObj);
@@ -1077,8 +1203,9 @@ function handleSiteSettingsUpdate(e) {
         });
         if (match) {
           const bal = Number(match.balanceUSD ?? match.balance ?? au.balanceUSD ?? au.balance ?? 0) || 0;
+          const banFlag = Boolean(match.banned === true || match.isBanned === true);
           changed = true;
-          return { ...au, ...match, balanceUSD: bal, balance: bal };
+          return { ...au, ...match, balanceUSD: bal, balance: bal, banned: banFlag, isBanned: banFlag };
         }
         return au;
       });
@@ -1087,11 +1214,16 @@ function handleSiteSettingsUpdate(e) {
         if (typeof updateUserUI === "function") updateUserUI();
       }
     }
+
+    enforceActiveUserBanLock();
   }
 
   async function refreshAdminUsersFromKV() {
     const remoteUsers = await fetchRemoteUsersSafely();
-    if (!remoteUsers) return;
+    if (!remoteUsers) {
+      enforceActiveUserBanLock();
+      return;
+    }
     applyRemoteUsersToLocal(remoteUsers);
     if (typeof renderAdminUsersList === "function") {
       try { renderAdminUsersList(); } catch (e) {}
@@ -1124,6 +1256,7 @@ function handleSiteSettingsUpdate(e) {
   }
 
   setTimeout(() => {
+    enforceActiveUserBanLock();
     refreshAdminUsersFromKV();
     if (typeof renderDepositRequests === "function") {
       renderDepositRequests();
