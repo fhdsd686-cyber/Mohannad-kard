@@ -273,14 +273,30 @@ function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
   const globalPercent = Number(safeGetDB("global_profit_percent", 0));
-  const categoryOffers = safeGetDB("category_profit_percents", {});
+  const categoryOffers = safeGetDB("category_profit_percents", {}) || {};
+  const allCats = safeGetDB("categories", []) || [];
+
   let appliedPercent = globalPercent;
+
+  const prodCat = product.categoryId
+    ? allCats.find(c => String(c.id) === String(product.categoryId))
+    : null;
+
   if (product.categoryId && categoryOffers[product.categoryId] !== undefined && categoryOffers[product.categoryId] !== "") {
     appliedPercent = Number(categoryOffers[product.categoryId]);
+  } else if (prodCat && prodCat.parentId && categoryOffers[prodCat.parentId] !== undefined && categoryOffers[prodCat.parentId] !== "") {
+    appliedPercent = Number(categoryOffers[prodCat.parentId]);
+  } else if (prodCat && typeof isBalanceSection === "function" && isBalanceSection(prodCat.name)) {
+    const balCat = allCats.find(c => c && isBalanceSection(c.name) && categoryOffers[c.id] !== undefined && categoryOffers[c.id] !== "");
+    if (balCat) {
+      appliedPercent = Number(categoryOffers[balCat.id]);
+    }
   }
-  if (product.customPercent !== undefined && product.customPercent !== "") {
+
+  if (product.customPercent !== undefined && product.customPercent !== "" && product.customPercent !== null) {
     appliedPercent = Number(product.customPercent);
   }
+
   return Number((supplierPrice + (supplierPrice * (appliedPercent / 100))).toFixed(5));
 }
 
