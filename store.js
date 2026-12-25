@@ -73,6 +73,11 @@ function safeSetDB(key, val) {
   } catch (e) {}
 }
 
+function getActiveExchangeRate() {
+  const r = Number(safeGetDB("global_deposit_rate", STORE_EXCHANGE_RATE));
+  return (!Number.isNaN(r) && r > 0) ? r : STORE_EXCHANGE_RATE;
+}
+
 function getAdminWhatsAppNumber() {
   const s = safeGetDB("site_settings", {}) || {};
   const raw = (s.whatsapp || safeGetDB("admin_whatsapp", "0957455972")).toString().replace(/\D/g, "");
@@ -289,7 +294,8 @@ function toggleDisplayCurrency(e) {
 
 function formatStoreAmount(usdAmount) {
   const val = Number(usdAmount || 0);
-  return displayCurrency === "SYP" ? `${(val * STORE_EXCHANGE_RATE).toFixed(2)} ل.س` : `${val.toFixed(3)} $`;
+  const activeRate = getActiveExchangeRate();
+  return displayCurrency === "SYP" ? `${(val * activeRate).toFixed(2)} ل.س` : `${val.toFixed(3)} $`;
 }
 
 function initSavedTheme() {
@@ -436,7 +442,7 @@ function copyDepositNumber() { if (activeDepositMethod) navigator.clipboard.writ
 function setDepositCurrency(c) { currentDepositCurrency = c; document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD"); document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP"); calculateDepositConversion(); }
 function calculateDepositConversion() {
   const v = parseFloat(document.getElementById("deposit-input-val")?.value) || 0;
-  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : STORE_EXCHANGE_RATE;
+  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
   const el = document.getElementById("deposit-converted-val");
   if (el) el.innerText = currentDepositCurrency === "USD" ? `${v.toFixed(2)} $` : `${(v / rate).toFixed(3)} $`;
 }
@@ -452,7 +458,7 @@ async function handleDepositSubmit(e) {
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
   const sender = document.getElementById("deposit-sender-info").value.trim();
   const note = (document.getElementById("deposit-note")?.value || "").trim();
-  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : STORE_EXCHANGE_RATE;
+  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
   const methodName = activeDepositMethod?.name || "شام كاش";
 
@@ -609,11 +615,12 @@ function onPackageSelectChange() {
   if (!select) return;
   const opt = select.options[select.selectedIndex];
   const baseUnitUSD = opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0;
-  const totalUSD = baseUnitUSD * tierVal * qty;
+  const totalUSD = tierEl ? (baseUnitUSD * tierVal * qty) : (baseUnitUSD * qty);
+  const activeRate = getActiveExchangeRate();
 
   if (display) display.innerText = formatStoreAmount(totalUSD);
   if (usdPill) usdPill.innerText = `$ ${totalUSD.toFixed(3)}`;
-  if (sypPill) sypPill.innerText = `${(totalUSD * STORE_EXCHANGE_RATE).toFixed(2)} SYP`;
+  if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
 // --- store.js (الجزء 2/2: إتمام الطلب، مزامنة الكتالوج والإعلان، وأزرار إدارة المستخدمين) ---
 
@@ -642,7 +649,7 @@ async function handleServiceOrder(e, catId, catName) {
   const orderQty = isBal ? 1 : Math.max(1, parseFloat(qtyInput?.value || "1") || 1);
   const tierEl = document.getElementById("srv-balance-tier-select");
   const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
-  const totalPrice = Number((calculateProductFinalPrice(product) * tierVal * orderQty).toFixed(3));
+  const totalPrice = Number((calculateProductFinalPrice(product) * (tierEl ? tierVal : 1) * orderQty).toFixed(3));
 
   if ((users[0].balanceUSD || 0) < totalPrice) {
     alert("⚠️ رصيدك لا يكفي لإتمام الطلب.");
@@ -720,7 +727,8 @@ function updateUserUI() {
     ? users[0]
     : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" };
   const balUSD = Number(user.balanceUSD || 0);
-  const balSYP = (balUSD * STORE_EXCHANGE_RATE).toFixed(2);
+  const activeRate = getActiveExchangeRate();
+  const balSYP = (balUSD * activeRate).toFixed(2);
   const hBal = document.getElementById("header-balance-usd");
   if (hBal) hBal.innerHTML = `${displayCurrency === "SYP" ? balSYP + " ل.س" : balUSD.toFixed(3) + " $"} <span onclick="toggleDisplayCurrency(event)" style="background:rgba(56,189,248,0.2);color:#38bdf8;padding:1px 6px;border-radius:8px;font-size:0.72rem;">⇄</span>`;
   const dBal = document.getElementById("drawer-balance-text");
