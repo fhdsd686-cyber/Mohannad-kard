@@ -27,7 +27,7 @@
   </script>
 
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=2028">
+  <link rel="stylesheet" href="style.css?v=2034">
 </head>
 <body class="dark-drawer">
   <!-- الهيدر العلوي -->
@@ -53,7 +53,7 @@
   <main class="store-container">
     <!-- البانر الترويجي المتحرك -->
     <div class="banner-card" id="dynamic-banner-slider" onclick="handleBannerClick()" style="cursor: pointer; position: relative; overflow: hidden;">
-      <img src="https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80" id="main-banner-img" alt="Banner" style="transition: opacity 0.4s ease-in-out;">
+      <img src="https://i.postimg.cc/YCDzdqRt/file-00000000c28481f4b4bf81599f27a985.png" id="main-banner-img" alt="Banner" style="transition: opacity 0.35s ease-in-out;">
       <div class="banner-dots" id="main-banner-dots">
         <span class="b-dot active"></span>
       </div>
@@ -233,7 +233,6 @@
       </a>
     </div>
   </div>
-
   <!-- نافذة الإيداع -->
   <div id="deposit-modal" class="modal-overlay hidden">
     <div class="shawy-deposit-card">
@@ -600,11 +599,11 @@
     }
   </script>
 
-  <!-- ملفات المشروع المحدثة بالإصدار v=2028 -->
-  <script src="data.js?v=2028"></script>
-  <script src="auth.js?v=2028"></script>
-  <script src="store.js?v=2028"></script>
-  <script src="admin.js?v=2028"></script>
+  <!-- ملفات المشروع المحدثة بالإصدار v=2034 -->
+  <script src="data.js?v=2034"></script>
+  <script src="auth.js?v=2034"></script>
+  <script src="store.js?v=2034"></script>
+  <script src="admin.js?v=2034"></script>
 
   <script>
     (function ensureCategoriesRenderedInNewSession() {
@@ -691,6 +690,76 @@
         setTimeout(renderBackupCategoriesIfEmpty, 250);
       }
       window.addEventListener("load", () => setTimeout(renderBackupCategoriesIfEmpty, 500));
+    })();
+  </script>
+
+  <script>
+    (function forceBannerRotation() {
+      const FALLBACK_SLIDES = [
+        "https://i.postimg.cc/YCDzdqRt/file-00000000c28481f4b4bf81599f27a985.png",
+        "https://i.postimg.cc/PfMsHnSt/file-0000000004f881f49638e14c4641b3f1.png"
+      ];
+      let idx = 0;
+      let timer = null;
+
+      function readBanners() {
+        const candidates = [
+          "mk_v2_site_settings",
+          "site_settings"
+        ];
+        for (const key of candidates) {
+          try {
+            const raw = localStorage.getItem(key);
+            if (!raw) continue;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed?.banners)) {
+              const list = parsed.banners.map(s => String(s || "").trim()).filter(Boolean);
+              if (list.length > 1) return list;
+            }
+          } catch (e) {}
+        }
+        return FALLBACK_SLIDES;
+      }
+
+      function applySlide(nextIndex) {
+        const slides = readBanners();
+        const img = document.getElementById("main-banner-img");
+        const dotsWrap = document.getElementById("main-banner-dots");
+        if (!img || slides.length < 2) return;
+
+        idx = ((nextIndex % slides.length) + slides.length) % slides.length;
+        img.style.transition = "opacity 0.35s ease";
+        img.style.opacity = "0.2";
+        setTimeout(() => {
+          img.src = slides[idx];
+          img.style.opacity = "1";
+        }, 180);
+
+        if (dotsWrap) {
+          dotsWrap.innerHTML = slides.map((_, i) =>
+            `<span class="b-dot ${i === idx ? "active" : ""}" onclick="event.stopPropagation(); window.__mkGoBanner(${i});" style="cursor:pointer;"></span>`
+          ).join("");
+        }
+      }
+
+      window.__mkGoBanner = function (i) {
+        applySlide(i);
+        startLoop();
+      };
+
+      function startLoop() {
+        if (timer) clearInterval(timer);
+        const slides = readBanners();
+        if (slides.length < 2) return;
+        timer = setInterval(() => {
+          applySlide(idx + 1);
+        }, 3500);
+      }
+
+      window.addEventListener("load", () => {
+        applySlide(0);
+        startLoop();
+      });
     })();
   </script>
 </body>
