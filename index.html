@@ -27,7 +27,7 @@
   </script>
 
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=2026">
+  <link rel="stylesheet" href="style.css?v=2027">
 </head>
 <body class="dark-drawer">
   <!-- الهيدر العلوي -->
@@ -307,7 +307,6 @@
       </form>
     </div>
   </div>
-
   <!-- نافذة تسجيل الدخول وإنشاء الحساب -->
   <div id="auth-modal" class="modal-overlay hidden">
     <div class="shawy-auth-card">
@@ -600,13 +599,12 @@
     }
   </script>
 
-  <!-- ملفات المشروع الجديد -->
-  <script src="data.js?v=2026"></script>
-  <script src="auth.js?v=2026"></script>
-  <script src="store.js?v=2026"></script>
-  <script src="admin.js?v=2026"></script>
-</body>
-</html>
+  <!-- ملفات المشروع المحدثة بالإصدار v=2027 -->
+  <script src="data.js?v=2027"></script>
+  <script src="auth.js?v=2027"></script>
+  <script src="store.js?v=2027"></script>
+  <script src="admin.js?v=2027"></script>
+
   <script>
     (function ensureCategoriesRenderedInNewSession() {
       const DEFAULT_CATS_BACKUP = [
@@ -694,3 +692,5 @@
       window.addEventListener("load", () => setTimeout(renderBackupCategoriesIfEmpty, 500));
     })();
   </script>
+</body>
+</html>
