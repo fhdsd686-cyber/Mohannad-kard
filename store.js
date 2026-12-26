@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، الطلبات، والواجهة) ---
+// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، والتسعير من المورد) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -13,6 +13,7 @@ const SUPPLIER_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 const DEFAULT_SUPPLIER_BASE = "https://api.shams4store.com";
 const DEFAULT_SUPPLIER_TOKEN = "";
 const STORE_DB_PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
+const STORE_BAN_MESSAGE = "تم تقييد حسابك من الإدارة";
 
 const MTN_BALANCE_TIERS = [
   10, 12, 15, 20, 25, 30, 35, 40, 50, 60, 70, 85, 90, 100, 110,
@@ -86,14 +87,24 @@ function getAdminWhatsAppNumber() {
 }
 
 function isCurrentUserAdmin(u) {
-  if (!u) return false;
-  return Boolean(
-    u.isAdmin === true ||
-    u.role === "الأسطورة" ||
-    u.role === "Admin" ||
-    (u.email && u.email.toLowerCase() === "fhdsd686@gmail.com") ||
-    (u.name && u.name.toLowerCase() === "mohannad kard")
-  );
+  if (!u || typeof u !== "object") return false;
+  const e = String(u.email || "").toLowerCase().trim();
+  return Boolean(e === "fhdsd686@gmail.com" && u.isAdmin === true);
+}
+
+function isSessionUserBanned(u) {
+  if (!u || typeof u !== "object") return false;
+  if (u.banned === true || u.isBanned === true || u.status === "banned") return true;
+  const regObj = safeGetDB("cloud_users_registry", {}) || {};
+  const e = String(u.email || "").toLowerCase().trim();
+  const n = String(u.name || "").toLowerCase().trim();
+  const found = Object.values(regObj).find(item => {
+    if (!item) return false;
+    const ie = String(item.email || "").toLowerCase().trim();
+    const iname = String(item.name || "").toLowerCase().trim();
+    return (e && ie && e === ie) || (n && iname && n === iname);
+  });
+  return Boolean(found && (found.banned === true || found.isBanned === true || found.status === "banned"));
 }
 
 function promptChangeUserWhatsApp() {
@@ -296,6 +307,7 @@ function getCurrentUserWholesaleDiscountPercent() {
   return globalDisc;
 }
 
+// حساب السعر من سعر المورد الخام أولاً ثم إضافة النسبة ثم خصم الجملة
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
@@ -385,10 +397,15 @@ function showOrderDetailsModal(orderId) {
 
 function openFeatureModal(type) {
   toggleSidebar(false);
-  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
-  if (!modal || !titleEl || !bodyEl) return;
   const users = safeGetDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
+  if (currentUser && isSessionUserBanned(currentUser)) {
+    alert(STORE_BAN_MESSAGE);
+    return;
+  }
+
+  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
+  if (!modal || !titleEl || !bodyEl) return;
 
   if (type === "orders") {
     titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
@@ -464,6 +481,8 @@ function openDepositModal() {
   toggleSidebar(false);
   const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(users[0])) { alert(STORE_BAN_MESSAGE); return; }
+
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
   let methods = safeGetDB("depositMethods", fallback);
   if (!Array.isArray(methods) || !methods.length) methods = fallback;
@@ -502,6 +521,9 @@ async function handleDepositSubmit(e) {
   e.preventDefault();
   const users = safeGetDB("users", []);
   const currentUser = users[0] || {};
+  if (!currentUser.name || currentUser.name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(currentUser)) { alert(STORE_BAN_MESSAGE); return; }
+
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
   const sender = document.getElementById("deposit-sender-info").value.trim();
   const note = (document.getElementById("deposit-note")?.value || "").trim();
@@ -509,8 +531,7 @@ async function handleDepositSubmit(e) {
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
   const methodName = activeDepositMethod?.name || "شام كاش";
 
-  const reqs = safeGetDB("deposit_requests", []);
-  reqs.unshift({
+  const newDepositItem = {
     id: "dep_" + Date.now(),
     userName: currentUser.name || "زائر",
     userEmail: currentUser.email || "",
@@ -522,16 +543,26 @@ async function handleDepositSubmit(e) {
     receipt: depositReceiptBase64,
     date: new Date().toLocaleString("ar-SY"),
     status: "معلق"
-  });
+  };
+
+  const reqs = safeGetDB("deposit_requests", []);
+  reqs.unshift(newDepositItem);
   safeSetDB("deposit_requests", reqs);
 
   try {
     await fetch(SUPPLIER_WORKER_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: "deposit_request", method: methodName, amount: amountUSD, sender, timestamp: new Date().toISOString() })
+      body: JSON.stringify({
+        type: "deposit_request",
+        request: newDepositItem
+      })
     });
   } catch (err) {}
+
+  if (typeof renderDepositRequests === "function") {
+    renderDepositRequests();
+  }
 
   closeDepositModal();
   const adminWa = getAdminWhatsAppNumber();
@@ -564,6 +595,8 @@ function filterCategories() { renderCategories(document.getElementById("category
 function openCategory(catId, catName, catImage, parentInfo = null) {
   const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(users[0])) { alert(STORE_BAN_MESSAGE); return; }
+
   currentParentCategory = parentInfo;
   document.getElementById("categories-container")?.classList.add("hidden");
   document.querySelector(".search-pill-box")?.classList.add("hidden");
@@ -612,7 +645,6 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
     return;
   }
 
-  // --- تصميم قسم الرصيد: بدون "اختر الباقة / الخدمة" وبدون "الكمية" وبدون كلمة "باقة" ---
   const tierSelectHTML = hasTiers ? `
     <div class="field-block">
       <label class="field-label">اختر باقة الرصيد</label>
@@ -674,19 +706,19 @@ function onPackageSelectChange() {
   if (usdPill) usdPill.innerText = `$ ${totalUSD.toFixed(3)}`;
   if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
-// --- store.js (الجزء 2/2: إتمام الطلب، مزامنة الكتالوج والإعلان، وأزرار إدارة المستخدمين) ---
+// --- store.js (الجزء 2/2: إتمام الطلب، مزامنة الكتالوج والرصيد مع Worker، وأزرار إدارة المستخدمين) ---
 
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
   const users = safeGetDB("users", []);
   if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
 
-  let bannedNow = Boolean(users[0].banned === true || users[0].isBanned === true);
+  let bannedNow = isSessionUserBanned(users[0]);
   if (!bannedNow && typeof window.checkRemoteBanStatus === "function") {
     bannedNow = await window.checkRemoteBanStatus(users[0]);
   }
   if (bannedNow) {
-    alert("تم تقييد حسابك من الإدارة");
+    alert(STORE_BAN_MESSAGE);
     return;
   }
 
@@ -739,7 +771,20 @@ async function handleServiceOrder(e, catId, catName) {
   }
 
   users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
+  users[0].balance = users[0].balanceUSD;
   safeSetDB("users", users);
+
+  try {
+    fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "set_user_balance",
+        identifier: users[0].email || users[0].name,
+        balanceUSD: users[0].balanceUSD
+      })
+    }).catch(() => {});
+  } catch (e) {}
 
   const nowTs = Date.now();
   const orders = cleanupExpiredOrders24h();
@@ -778,7 +823,7 @@ function updateUserUI() {
   const user = (Array.isArray(users) && users[0] && users[0].name !== "زائر")
     ? users[0]
     : { name: "زائر", email: "", balanceUSD: 0, role: "عضو", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" };
-  const balUSD = Number(user.balanceUSD || 0);
+  const balUSD = Number(user.balanceUSD ?? user.balance ?? 0);
   const activeRate = getActiveExchangeRate();
   const balSYP = (balUSD * activeRate).toFixed(2);
   const hBal = document.getElementById("header-balance-usd");
@@ -932,7 +977,8 @@ function toggleSidebar(force) {
                 (au.name && ru.name && String(ru.name).toLowerCase().trim() === String(au.name).toLowerCase().trim())
               );
               if (match) {
-                localUsers[0] = { ...au, ...match };
+                const bal = Number(match.balanceUSD ?? match.balance ?? au.balanceUSD ?? 0) || 0;
+                localUsers[0] = { ...au, ...match, balanceUSD: bal, balance: bal };
                 writePrefixed("users", localUsers);
                 if (typeof updateUserUI === "function") updateUserUI();
               }
@@ -967,317 +1013,4 @@ function toggleSidebar(force) {
   } else {
     setTimeout(window.pullCatalogAndSettingsFromWorker, 200);
   }
-})();
-
-// ==========================================
-// أزرار عرض البيانات + تغيير رصيد + حظر/فك حظر + حذف + مزامنة المستخدمين مع Worker
-// ==========================================
-(function attachUserAdminControlsAndBanGuardV3() {
-  const ADMIN_WORKER_URL = SUPPLIER_WORKER_URL;
-  let remoteUsersCache = [];
-
-  function readLocalUsersList() {
-    const u = safeGetDB("users", []);
-    const list = Array.isArray(u) ? [...u] : [];
-    try {
-      const reg = safeGetDB("cloud_users_registry", {});
-      if (reg && typeof reg === "object") {
-        Object.values(reg).forEach(item => {
-          if (!item || typeof item !== "object") return;
-          const exists = list.some(x =>
-            (item.email && x.email && String(item.email).toLowerCase() === String(x.email).toLowerCase()) ||
-            (item.name && x.name && String(item.name).toLowerCase() === String(x.name).toLowerCase())
-          );
-          if (!exists) list.push(item);
-        });
-      }
-    } catch (e) {}
-    return list;
-  }
-
-  function mergeUsersLists(localArr, remoteArr) {
-    const map = new Map();
-    const put = (u) => {
-      if (!u || typeof u !== "object") return;
-      const k = String(u.email || u.id || u.name || "").toLowerCase().trim();
-      if (!k) return;
-      const prev = map.get(k) || {};
-      map.set(k, { ...prev, ...u });
-    };
-    (Array.isArray(remoteArr) ? remoteArr : []).forEach(put);
-    (Array.isArray(localArr) ? localArr : []).forEach(put);
-    return Array.from(map.values());
-  }
-
-  function readCombinedUsers() {
-    return mergeUsersLists(readLocalUsersList(), remoteUsersCache);
-  }
-
-  function writeUsersList(list) {
-    safeSetDB("users", list);
-  }
-
-  async function refreshRemoteUsers() {
-    try {
-      const res = await fetch(`${ADMIN_WORKER_URL}/?action=users&_t=${Date.now()}`, {
-        method: "GET",
-        cache: "no-store"
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      if (Array.isArray(data?.users)) {
-        remoteUsersCache = data.users;
-        return data.users;
-      }
-    } catch (e) {}
-    return [];
-  }
-
-  window.checkRemoteBanStatus = async function (currentUser) {
-    if (!currentUser) return false;
-    const list = await refreshRemoteUsers();
-    const targetEmail = String(currentUser.email || "").toLowerCase().trim();
-    const targetName = String(currentUser.name || "").toLowerCase().trim();
-    const found = list.find(u =>
-      (targetEmail && u.email && String(u.email).toLowerCase().trim() === targetEmail) ||
-      (targetName && u.name && String(u.name).toLowerCase().trim() === targetName)
-    );
-    if (!found) return Boolean(currentUser.banned || currentUser.isBanned);
-    const isBanned = Boolean(found.banned === true || found.isBanned === true);
-    const localUsers = safeGetDB("users", []);
-    if (Array.isArray(localUsers) && localUsers[0]) {
-      localUsers[0].banned = isBanned;
-      localUsers[0].isBanned = isBanned;
-      if (found.balanceUSD !== undefined) localUsers[0].balanceUSD = Number(found.balanceUSD);
-      if (found.wholesaleDiscountPercent !== undefined) localUsers[0].wholesaleDiscountPercent = found.wholesaleDiscountPercent;
-      safeSetDB("users", localUsers);
-      if (typeof updateUserUI === "function") updateUserUI();
-    }
-    return isBanned;
-  };
-
-  function findOrBuildUserByInfo(encodedKey, fallbackName = "", fallbackEmail = "") {
-    const key = decodeURIComponent(encodedKey || "").toLowerCase().trim();
-    const fName = decodeURIComponent(fallbackName || "").toLowerCase().trim();
-    const fEmail = decodeURIComponent(fallbackEmail || "").toLowerCase().trim();
-    const users = readCombinedUsers();
-
-    const idx = users.findIndex(u => {
-      if (!u) return false;
-      const e = String(u.email || "").toLowerCase().trim();
-      const n = String(u.name || "").toLowerCase().trim();
-      const fn = String(u.fullname || "").toLowerCase().trim();
-      const id = String(u.id || "").toLowerCase().trim();
-      return (
-        (key && ((e && e === key) || (n && n === key) || (fn && fn === key) || (id && id === key))) ||
-        (fEmail && e && e === fEmail) ||
-        (fName && ((n && n === fName) || (fn && fn === fName)))
-      );
-    });
-
-    if (idx >= 0) return { users, idx, user: users[idx] };
-
-    if (fEmail || fName || key) {
-      const built = {
-        id: "usr_" + Date.now(),
-        name: decodeURIComponent(fallbackName || "") || decodeURIComponent(encodedKey || ""),
-        fullname: decodeURIComponent(fallbackName || "") || decodeURIComponent(encodedKey || ""),
-        email: decodeURIComponent(fallbackEmail || "") || (key.includes("@") ? decodeURIComponent(encodedKey || "") : ""),
-        password: "",
-        balanceUSD: 0,
-        balance: 0,
-        banned: false,
-        isBanned: false
-      };
-      users.push(built);
-      writeUsersList(users);
-      return { users, idx: users.length - 1, user: built };
-    }
-
-    return { users, idx: -1, user: null };
-  }
-
-  async function postWorkerUserAction(payload) {
-    try {
-      const res = await fetch(ADMIN_WORKER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      if (Array.isArray(data?.users)) {
-        remoteUsersCache = data.users;
-      }
-      return data;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  window.isUserBannedNow = function (u) {
-    const users = readCombinedUsers();
-    const cur = u || (Array.isArray(users) ? users[0] : null);
-    if (!cur) return false;
-    return Boolean(cur.banned === true || cur.isBanned === true);
-  };
-
-  window.viewUserAccountDetails = async function (encodedKey, encName = "", encEmail = "") {
-    await refreshRemoteUsers();
-    const { user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (!u) {
-      alert("لم يتم العثور على بيانات الحساب.");
-      return;
-    }
-
-    const modal = document.getElementById("feature-modal");
-    const titleEl = document.getElementById("feature-modal-title");
-    const bodyEl = document.getElementById("feature-modal-body");
-    const isBanned = Boolean(u.banned || u.isBanned);
-    const passVal = u.password || u.pass || "غير متوفرة";
-    const balVal = Number(u.balanceUSD ?? u.balance ?? 0).toFixed(3);
-
-    if (modal && titleEl && bodyEl) {
-      titleEl.innerText = "بيانات الحساب";
-      bodyEl.innerHTML = `
-        <div style="background:#0f172a;padding:14px;border-radius:12px;line-height:1.9;">
-          <p><strong>الاسم:</strong> ${u.fullname || u.name || "-"}</p>
-          <p><strong>البريد الإلكتروني:</strong> <span dir="ltr">${u.email || "-"}</span></p>
-          <p><strong>كلمة السر:</strong> <span dir="ltr" style="color:#38bdf8;">${passVal}</span></p>
-          <p><strong>الرصيد:</strong> $${balVal}</p>
-          <p><strong>الحالة:</strong> <span style="color:${isBanned ? "#ef4444" : "#10b981"};">${isBanned ? "محظور" : "نشط"}</span></p>
-        </div>
-      `;
-      modal.classList.remove("hidden");
-    } else {
-      alert(
-        `الاسم: ${u.fullname || u.name || "-"}\n` +
-        `البريد الإلكتروني: ${u.email || "-"}\n` +
-        `كلمة السر: ${passVal}\n` +
-        `الرصيد: $${balVal}\n` +
-        `الحالة: ${isBanned ? "محظور" : "نشط"}`
-      );
-    }
-  };
-
-  window.changeUserBalanceAdmin = async function (encodedKey, encName = "", encEmail = "") {
-    await refreshRemoteUsers();
-    const { users, idx, user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (idx < 0 || !u) {
-      alert("لم يتم العثور على بيانات الحساب.");
-      return;
-    }
-
-    const currentBal = Number(u.balanceUSD ?? u.balance ?? 0);
-    const input = prompt(`الرصيد الحالي لـ ${u.fullname || u.name || u.email}: $${currentBal.toFixed(3)}\nأدخل الرصيد الجديد بالدولار ($):`, currentBal.toFixed(3));
-    if (input === null) return;
-
-    const nextBal = Number(parseFloat(input));
-    if (Number.isNaN(nextBal) || nextBal < 0) {
-      alert("⚠️ أدخل رقماً صحيحاً غير سالب.");
-      return;
-    }
-
-    const roundedBal = Number(nextBal.toFixed(3));
-    users[idx].balanceUSD = roundedBal;
-    users[idx].balance = roundedBal;
-    writeUsersList(users);
-
-    const reg = safeGetDB("cloud_users_registry", {});
-    if (reg && typeof reg === "object") {
-      Object.keys(reg).forEach(k => {
-        const item = reg[k];
-        if (!item) return;
-        const match =
-          (u.email && item.email && String(item.email).toLowerCase() === String(u.email).toLowerCase()) ||
-          (u.name && item.name && String(item.name).toLowerCase() === String(u.name).toLowerCase());
-        if (match) {
-          reg[k].balanceUSD = roundedBal;
-          reg[k].balance = roundedBal;
-        }
-      });
-      safeSetDB("cloud_users_registry", reg);
-    }
-
-    const activeSession = safeGetDB("users", []);
-    if (Array.isArray(activeSession) && activeSession[0]) {
-      const au = activeSession[0];
-      if (
-        (u.email && au.email && String(au.email).toLowerCase() === String(u.email).toLowerCase()) ||
-        (u.name && au.name && String(au.name).toLowerCase() === String(u.name).toLowerCase())
-      ) {
-        activeSession[0].balanceUSD = roundedBal;
-        activeSession[0].balance = roundedBal;
-        safeSetDB("users", activeSession);
-      }
-    }
-
-    await postWorkerUserAction({
-      type: "set_user_balance",
-      identifier: u.email || u.name || u.id,
-      balanceUSD: roundedBal
-    });
-
-    if (typeof updateUserUI === "function") updateUserUI();
-    if (typeof renderAdminUsersList === "function") renderAdminUsersList();
-    alert(`✅ تم تحديث الرصيد إلى $${roundedBal.toFixed(3)}.`);
-  };
-
-  window.toggleUserBanAdmin = async function (encodedKey, encName = "", encEmail = "") {
-    await refreshRemoteUsers();
-    const { users, idx, user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (idx < 0 || !u) return;
-
-    const nextBan = !Boolean(u.banned || u.isBanned);
-    users[idx].banned = nextBan;
-    users[idx].isBanned = nextBan;
-    writeUsersList(users);
-
-    await postWorkerUserAction({
-      type: "ban_user",
-      identifier: u.email || u.name || u.id,
-      banned: nextBan
-    });
-
-    if (typeof renderAdminUsersList === "function") renderAdminUsersList();
-    alert(nextBan ? "✅ تم حظر الحساب." : "✅ تم فك الحظر عن الحساب.");
-  };
-
-  window.deleteUserAccountAdmin = async function (encodedKey, encName = "", encEmail = "") {
-    if (!confirm("هل تريد حذف هذا الحساب نهائياً؟")) return;
-    await refreshRemoteUsers();
-    const { user: u } = findOrBuildUserByInfo(encodedKey, encName, encEmail);
-    if (!u) return;
-
-    const targetEmail = String(u.email || "").toLowerCase().trim();
-    const targetName = String(u.name || "").toLowerCase().trim();
-
-    const filtered = readLocalUsersList().filter(item => {
-      if (!item) return false;
-      const sameEmail = targetEmail && item.email && String(item.email).toLowerCase().trim() === targetEmail;
-      const sameName = targetName && item.name && String(item.name).toLowerCase().trim() === targetName;
-      return !(sameEmail || sameName);
-    });
-    writeUsersList(filtered);
-
-    const reg = safeGetDB("cloud_users_registry", {});
-    if (reg && typeof reg === "object") {
-      Object.keys(reg).forEach(k => {
-        const item = reg[k];
-        if (!item) return;
-        const sameEmail = targetEmail && item.email && String(item.email).toLowerCase().trim() === targetEmail;
-        const sameName = targetName && item.name && String(item.name).toLowerCase().trim() === targetName;
-        if (sameEmail || sameName) delete reg[k];
-      });
-      safeSetDB("cloud_users_registry", reg);
-    }
-
-    await postWorkerUserAction({
-      type: "delete_user",
-      identifier: u.email || u.name || u.id
-    });
-
-    if (typeof renderAdminUsersList === "function") renderAdminUsersList();
-    alert("✅ تم حذف الحساب.");
-  };
 })();
