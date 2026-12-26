@@ -1,4 +1,4 @@
-// --- admin.js (كامل: لوحة الإدارة، الأقسام، المنتجات، العروض، المستخدمون، الإيداعات، المزامنة، والبيانات/الرصيد) ---
+// --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
 
 let supplierCatalogCache = [];
 const USER_BAN_RESTRICTED_MESSAGE = "تم تقييد حسابك من الإدارة";
@@ -623,8 +623,8 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
+// --- admin.js (الجزء 2/2: المستخدمون، البيانات/الرصيد، طلبات الإيداع، طرق الإيداع، الإعدادات، والمزامنة) ---
 
-// --- مزامنة المستخدمين والرصيد والحظر مع Worker ---
 async function syncUserBalanceToWorker(identifier, balanceUSD) {
   if (!identifier) return;
   try {
@@ -867,7 +867,6 @@ async function adminToggleBanUser(keyVal, shouldBan) {
   alert(banFlag ? `✅ ${USER_BAN_RESTRICTED_MESSAGE}` : "✅ تم رفع الحظر عن الحساب.");
 }
 
-// --- زر البيانات وتعديل الرصيد ---
 function viewUserAccountDetails(encodedKey, encName = "", encEmail = "") {
   const key = decodeURIComponent(encodedKey || "").toLowerCase().trim();
   const fName = decodeURIComponent(encName || "").toLowerCase().trim();
@@ -1009,7 +1008,6 @@ async function changeUserBalanceAdmin(encodedKey, encName = "", encEmail = "") {
   alert(`✅ تم تحديث الرصيد إلى $${roundedBal.toFixed(3)}.`);
 }
 
-// --- طلبات الإيداع ---
 async function fetchRemoteDepositRequests() {
   try {
     const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=deposits&_t=${Date.now()}`, {
@@ -1137,7 +1135,6 @@ async function rejectDepositRequest(reqId) {
   renderAdminStats();
 }
 
-// --- طرق الإيداع وسعر الصرف ---
 function handleAddDepositMethod(e) {
   e.preventDefault();
   const name = (document.getElementById("method-name")?.value || "").trim();
@@ -1180,4 +1177,193 @@ function renderDepositMethodsAdmin() {
         <div style="font-size:0.75rem;color:#94a3b8;margin-top:2px;">تحديث السعر هنا يحدّث جميع وسائل الإيداع فوراً.</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
-        <input type="number" step="any" min="0.001" id="admin-global-deposit-rate" value="${defaultRate}" style="width:95px;background:#050b18;border:1px solid rgba(56,189,248,0.4);border-r
+        <input type="number" step="any" min="0.001" id="admin-global-deposit-rate" value="${defaultRate}" style="width:95px;background:#050b18;border:1px solid rgba(56,189,248,0.4);border-radius:8px;padding:6px 8px;color:#fff;font-size:0.82rem;">
+        <button type="button" onclick="adminApplyGlobalDepositRate()" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">تطبيق على الكل</button>
+      </div>
+    </div>
+  `;
+
+  if (!methods.length) {
+    wrap.innerHTML = globalRateBox + `<p style="color:#94a3b8;">لا توجد وسائل إيداع مضافة حالياً.</p>`;
+    return;
+  }
+
+  wrap.innerHTML = globalRateBox + methods.map((m, idx) => {
+    const currentRate = Number(m.rate || defaultRate || 155);
+    return `
+      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div>
+          <strong>${m.name}</strong> <span style="font-size:0.76rem;color:#38bdf8;">(${m.currency || "USD"})</span>
+          <div style="font-size:0.78rem;color:#94a3b8;" dir="ltr">${m.account}</div>
+          <div style="font-size:0.78rem;color:#10b981;margin-top:2px;">السعر الحالي: 1$ = ${currentRate} ل.س</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <input type="number" step="any" min="0.001" id="method-rate-input-${idx}" value="${currentRate}" style="width:85px;background:#050b18;border:1px solid rgba(56,189,248,0.35);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
+          <button type="button" onclick="adminUpdateMethodRate('${m.id}', 'method-rate-input-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">حفظ السعر</button>
+          <button type="button" onclick="deleteDepositMethodById('${m.id}')" style="background:#ef4444;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حذف</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+function adminUpdateMethodRate(methodId, inputId) {
+  const raw = document.getElementById(inputId)?.value;
+  const nextRate = parseFloat(raw);
+  if (Number.isNaN(nextRate) || nextRate <= 0) {
+    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
+    return;
+  }
+
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = getDB("depositMethods", fallback) || [];
+  const updated = methods.map(m => (m.id === methodId ? { ...m, rate: nextRate } : m));
+  setDB("depositMethods", updated);
+  renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
+  alert(`✅ تم تحديث سعر الصرف إلى ${nextRate} ل.س.`);
+}
+
+function adminApplyGlobalDepositRate() {
+  const raw = document.getElementById("admin-global-deposit-rate")?.value;
+  const nextRate = parseFloat(raw);
+  if (Number.isNaN(nextRate) || nextRate <= 0) {
+    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
+    return;
+  }
+
+  setDB("global_deposit_rate", nextRate);
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = getDB("depositMethods", fallback) || [];
+  const updated = methods.map(m => ({ ...m, rate: nextRate }));
+  setDB("depositMethods", updated);
+
+  renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
+  alert(`✅ تم تطبيق سعر الصرف (${nextRate} ل.س) على جميع وسائل الإيداع.`);
+}
+
+function deleteDepositMethodById(id) {
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = (getDB("depositMethods", fallback) || []).filter(m => m.id !== id);
+  setDB("depositMethods", methods);
+  renderDepositMethodsAdmin();
+  if (typeof renderDepositMethods === "function") renderDepositMethods();
+}
+
+function loadSiteSettingsForm() {
+  const s = getDB("site_settings", {}) || {};
+  if (document.getElementById("setting-site-name")) document.getElementById("setting-site-name").value = s.name || s.siteName || "Mohannad kard";
+  if (document.getElementById("setting-whatsapp-number")) document.getElementById("setting-whatsapp-number").value = s.whatsapp || getDB("admin_whatsapp", "0957455972");
+  if (document.getElementById("setting-whatsapp-channel")) document.getElementById("setting-whatsapp-channel").value = s.whatsappChannel || getDB("whatsapp_channel_link", "") || "";
+  if (document.getElementById("setting-site-logo")) document.getElementById("setting-site-logo").value = s.logo || "";
+  if (document.getElementById("setting-site-banner")) document.getElementById("setting-site-banner").value = Array.isArray(s.banners) ? s.banners.join("\n") : "";
+  if (document.getElementById("setting-og-image")) document.getElementById("setting-og-image").value = localStorage.getItem("og_image_setting") || "";
+  if (document.getElementById("setting-og-desc")) document.getElementById("setting-og-desc").value = localStorage.getItem("og_desc_setting") || "";
+}
+
+function handleSiteSettingsUpdate(e) {
+  e.preventDefault();
+  const name = (document.getElementById("setting-site-name")?.value || "Mohannad kard").trim();
+  const whatsapp = (document.getElementById("setting-whatsapp-number")?.value || "0957455972").trim();
+  const whatsappChannel = (document.getElementById("setting-whatsapp-channel")?.value || "").trim();
+  const logo = (document.getElementById("setting-site-logo")?.value || "").trim();
+  const banners = (document.getElementById("setting-site-banner")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
+  const ogImage = (document.getElementById("setting-og-image")?.value || "").trim();
+  const ogDesc = (document.getElementById("setting-og-desc")?.value || "").trim();
+
+  setDB("admin_whatsapp", whatsapp);
+  setDB("whatsapp_channel_link", whatsappChannel);
+  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners });
+
+  if (ogImage) localStorage.setItem("og_image_setting", ogImage);
+  if (ogDesc) localStorage.setItem("og_desc_setting", ogDesc);
+
+  if (typeof loadSiteSettings === "function") loadSiteSettings();
+  alert("✅ تم حفظ إعدادات المتجر بنجاح.");
+}
+
+(function attachAdminWorkerSync() {
+  async function fetchRemoteUsersSafely() {
+    try {
+      const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=users&_t=${Date.now()}`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return Array.isArray(data?.users) ? data.users : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function applyRemoteUsersToLocal(remoteUsers) {
+    if (!Array.isArray(remoteUsers) || !remoteUsers.length) return;
+
+    const regObj = getDB("cloud_users_registry", {}) || {};
+    remoteUsers.forEach(ru => {
+      if (!ru || typeof ru !== "object") return;
+      const key = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
+      if (!key) return;
+      const prev = regObj[key] || {};
+      const bal = Number(ru.balanceUSD ?? ru.balance ?? prev.balanceUSD ?? prev.balance ?? 0) || 0;
+      const banFlag = Boolean(ru.banned === true || ru.isBanned === true || prev.banned === true || prev.isBanned === true);
+      regObj[key] = {
+        ...prev,
+        ...ru,
+        balanceUSD: bal,
+        balance: bal,
+        banned: banFlag,
+        isBanned: banFlag
+      };
+    });
+    setDB("cloud_users_registry", regObj);
+
+    const activeUsers = getDB("users", []);
+    if (Array.isArray(activeUsers) && activeUsers.length) {
+      let changed = false;
+      const nextActive = activeUsers.map(au => {
+        if (!au) return au;
+        const auKey = String(au.email || au.name || au.id || "").toLowerCase().trim();
+        const match = remoteUsers.find(ru => {
+          const rk = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
+          return rk && auKey && rk === auKey;
+        });
+        if (match) {
+          const bal = Number(match.balanceUSD ?? match.balance ?? au.balanceUSD ?? au.balance ?? 0) || 0;
+          const banFlag = Boolean(match.banned === true || match.isBanned === true);
+          changed = true;
+          return { ...au, ...match, balanceUSD: bal, balance: bal, banned: banFlag, isBanned: banFlag };
+        }
+        return au;
+      });
+      if (changed) {
+        setDB("users", nextActive);
+        if (typeof updateUserUI === "function") updateUserUI();
+      }
+    }
+
+    enforceActiveUserBanLock();
+  }
+
+  async function refreshAdminUsersFromKV() {
+    const remoteUsers = await fetchRemoteUsersSafely();
+    if (!remoteUsers) {
+      enforceActiveUserBanLock();
+      return;
+    }
+    applyRemoteUsersToLocal(remoteUsers);
+    if (typeof renderAdminUsersList === "function") {
+      try { renderAdminUsersList(); } catch (e) {}
+    }
+  }
+
+  setTimeout(() => {
+    enforceActiveUserBanLock();
+    refreshAdminUsersFromKV();
+    if (typeof renderDepositRequests === "function") {
+      renderDepositRequests();
+    }
+  }, 500);
+})();
