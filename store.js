@@ -1030,3 +1030,107 @@ function toggleSidebar(force) {
 
 // ==========================================
 // أزرار عرض البيانات + تغيير رصيد + حظر/فك حظر + حذف + مزا
+// --- تشغيل حركة البانر الإعلاني تلقائياً ---
+(function initDynamicBannerSlider() {
+  let bannerTimer = null;
+  let currentBannerIndex = 0;
+
+  const DEFAULT_BANNERS = [
+    "https://images.unsplash.com/photo-1614680376593-902f749f7ffc?auto=format&fit=crop&w=600&q=80"
+  ];
+
+  function getActiveBannersList() {
+    try {
+      const s = (typeof safeGetDB === "function")
+        ? safeGetDB("site_settings", {})
+        : JSON.parse(localStorage.getItem("mk_v2_site_settings") || localStorage.getItem("site_settings") || "{}");
+
+      if (s && Array.isArray(s.banners)) {
+        const clean = s.banners.map(x => String(x || "").trim()).filter(Boolean);
+        if (clean.length > 0) return clean;
+      }
+    } catch (e) {}
+    return DEFAULT_BANNERS;
+  }
+
+  function renderBannerDots(banners, activeIdx) {
+    const dotsWrap = document.getElementById("main-banner-dots");
+    if (!dotsWrap) return;
+
+    if (banners.length <= 1) {
+      dotsWrap.innerHTML = `<span class="b-dot active"></span>`;
+      return;
+    }
+
+    dotsWrap.innerHTML = banners.map((_, i) => `
+      <span class="b-dot ${i === activeIdx ? "active" : ""}" onclick="window.setBannerSlide(${i}, event)" style="cursor:pointer;"></span>
+    `).join("");
+  }
+
+  function showBannerAt(index, animate = true) {
+    const banners = getActiveBannersList();
+    if (!banners.length) return;
+
+    currentBannerIndex = ((index % banners.length) + banners.length) % banners.length;
+    const imgEl = document.getElementById("main-banner-img");
+    if (!imgEl) return;
+
+    const nextSrc = banners[currentBannerIndex];
+    renderBannerDots(banners, currentBannerIndex);
+
+    if (!animate || imgEl.src === nextSrc) {
+      imgEl.src = nextSrc;
+      imgEl.style.opacity = "1";
+      return;
+    }
+
+    imgEl.style.opacity = "0.25";
+    setTimeout(() => {
+      imgEl.src = nextSrc;
+      imgEl.style.opacity = "1";
+    }, 180);
+  }
+
+  window.setBannerSlide = function (index, ev = null) {
+    if (ev) ev.stopPropagation();
+    showBannerAt(index, true);
+    restartBannerAutoplay();
+  };
+
+  function restartBannerAutoplay() {
+    if (bannerTimer) {
+      clearInterval(bannerTimer);
+      bannerTimer = null;
+    }
+    const banners = getActiveBannersList();
+    if (banners.length <= 1) return;
+
+    bannerTimer = setInterval(() => {
+      const latestBanners = getActiveBannersList();
+      if (latestBanners.length <= 1) return;
+      showBannerAt(currentBannerIndex + 1, true);
+    }, 3500);
+  }
+
+  window.startBannerSlider = function () {
+    currentBannerIndex = 0;
+    showBannerAt(0, false);
+    restartBannerAutoplay();
+  };
+
+  if (typeof window.loadSiteSettings === "function" && !window.__mkBannerWrapped) {
+    const origLoadSettings = window.loadSiteSettings;
+    window.__mkBannerWrapped = true;
+    window.loadSiteSettings = function (...args) {
+      const res = origLoadSettings.apply(this, args);
+      window.startBannerSlider();
+      return res;
+    };
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(window.startBannerSlider, 200));
+  } else {
+    setTimeout(window.startBannerSlider, 200);
+  }
+})();
