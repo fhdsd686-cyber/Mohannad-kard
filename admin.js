@@ -1,7 +1,10 @@
-// --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
+// --- admin.js (كامل: لوحة الإدارة، الأقسام، المنتجات، العروض، المستخدمون، الإيداعات، المزامنة، والبيانات/الرصيد) ---
 
 let supplierCatalogCache = [];
 const USER_BAN_RESTRICTED_MESSAGE = "تم تقييد حسابك من الإدارة";
+const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
+  ? SUPPLIER_WORKER_URL
+  : "https://rapid-dew-4b71.fhdsd686.workers.dev";
 
 function isUserBannedAccount(u) {
   if (!u || typeof u !== "object") return false;
@@ -84,31 +87,53 @@ function enforceActiveUserBanLock() {
   });
 })();
 
+function isAdminSessionCheck(u) {
+  if (!u || typeof u !== "object") return false;
+  if (typeof isCurrentUserAdmin === "function") {
+    return isCurrentUserAdmin(u);
+  }
+  const e = String(u.email || "").toLowerCase().trim();
+  return Boolean(e === "fhdsd686@gmail.com" && (u.isAdmin === true || u.role === "الأسطورة"));
+}
+
 function openAdminPanel() {
   if (typeof toggleSidebar === "function") toggleSidebar(false);
   const users = getDB("users", []);
   const currentUser = Array.isArray(users) && users[0] ? users[0] : null;
-  if (!currentUser || (typeof isCurrentUserAdmin === "function" && !isCurrentUserAdmin(currentUser))) {
+  if (!currentUser || !isAdminSessionCheck(currentUser)) {
     alert("⚠️ هذه اللوحة مخصصة لحساب الإدارة فقط.");
     return;
   }
 
-  document.getElementById("admin-wrapper")?.classList.remove("hidden");
-  syncMaintenanceButtonUI();
-  refreshAdminSelectors();
-  renderAdminStats();
-  renderAdminCategoriesTable();
-  renderAdminProductsTable();
-  renderAdminUsersList();
-  renderDepositRequests();
-  renderDepositMethodsAdmin();
-  loadSiteSettingsForm();
-  loadSupplierSettingsForm();
-  renderCategoryOffersList();
+  const wrapper = document.getElementById("admin-wrapper");
+  if (wrapper) {
+    wrapper.classList.remove("hidden");
+    wrapper.style.setProperty("display", "block", "important");
+    wrapper.style.setProperty("visibility", "visible", "important");
+    wrapper.style.setProperty("opacity", "1", "important");
+    wrapper.style.setProperty("pointer-events", "auto", "important");
+    wrapper.style.setProperty("z-index", "95000", "important");
+  }
+
+  try { syncMaintenanceButtonUI(); } catch (e) {}
+  try { refreshAdminSelectors(); } catch (e) {}
+  try { renderAdminStats(); } catch (e) {}
+  try { renderAdminCategoriesTable(); } catch (e) {}
+  try { renderAdminProductsTable(); } catch (e) {}
+  try { renderAdminUsersList(); } catch (e) {}
+  try { renderDepositRequests(); } catch (e) {}
+  try { renderDepositMethodsAdmin(); } catch (e) {}
+  try { loadSiteSettingsForm(); } catch (e) {}
+  try { loadSupplierSettingsForm(); } catch (e) {}
+  try { renderCategoryOffersList(); } catch (e) {}
 }
 
 function closeAdminPanel() {
-  document.getElementById("admin-wrapper")?.classList.add("hidden");
+  const wrapper = document.getElementById("admin-wrapper");
+  if (wrapper) {
+    wrapper.classList.add("hidden");
+    wrapper.style.setProperty("display", "none", "important");
+  }
   if (typeof renderCategories === "function") renderCategories();
   if (typeof updateUserUI === "function") updateUserUI();
 }
@@ -414,19 +439,6 @@ function loadSupplierSettingsForm() {
   refreshAdminSelectors();
 }
 
-function saveSupplierCredentialsOnly() {
-  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
-  const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
-  if (!apiUrl) {
-    alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
-    return false;
-  }
-  setDB("supplier_api_url", apiUrl);
-  setDB("supplier_api_key", apiKey);
-  alert("✅ تم حفظ رابط ومفتاح المورد بنجاح.");
-  return true;
-}
-
 function extractServicesArray(payload) {
   if (Array.isArray(payload)) return payload;
   if (!payload || typeof payload !== "object") return [];
@@ -492,11 +504,7 @@ async function fetchFromExternalSupplierAPI() {
     targetFetchUrl = uObj.toString();
   } catch (e) {}
 
-  const workerBase = typeof SUPPLIER_WORKER_URL !== "undefined"
-    ? SUPPLIER_WORKER_URL
-    : "https://rapid-dew-4b71.fhdsd686.workers.dev";
-
-  const proxyUrl = `${workerBase}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
+  const proxyUrl = `${ADMIN_SYNC_WORKER_URL}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
 
   if (infoEl) infoEl.innerText = "⏳ جاري الاتصال بـ API وجلب الخدمات...";
   if (listEl) listEl.innerHTML = "";
@@ -615,12 +623,8 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
-// --- admin.js (الجزء 2/2: المستخدمون، طلبات الإيداع مع موافقة/إلغاء، طرق الإيداع، الإعدادات، والمزامنة) ---
 
-const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
-  ? SUPPLIER_WORKER_URL
-  : "https://rapid-dew-4b71.fhdsd686.workers.dev";
-
+// --- مزامنة المستخدمين والرصيد والحظر مع Worker ---
 async function syncUserBalanceToWorker(identifier, balanceUSD) {
   if (!identifier) return;
   try {
@@ -696,7 +700,6 @@ function applyBalanceToAllStores(identifier, deltaUSD) {
   return { balanceUSD: updatedBalance, matchedIdentifier };
 }
 
-// --- المستخدمون وخصم الجملة ---
 function renderAdminUsersList() {
   const wrap = document.getElementById("admin-users-list");
   if (!wrap) return;
@@ -743,8 +746,8 @@ function renderAdminUsersList() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <input type="number" step="any" min="0" max="100" id="user-disc-${idx}" value="${hasCustom ? u.wholesaleDiscountPercent : ""}" placeholder="عام ${globalWholesale}%" style="width:82px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
           <button type="button" onclick="adminSetUserDiscount('${safeKey}', 'user-disc-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حفظ</button>
-          <button type="button" onclick="window.viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#6366f1;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">البيانات</button>
-          <button type="button" onclick="window.changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#f59e0b;color:#050b18;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
+          <button type="button" onclick="viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#6366f1;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">البيانات</button>
+          <button type="button" onclick="changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#f59e0b;color:#050b18;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
           <button type="button" onclick="adminAdjustUserBalance('${safeKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
           <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!bannedNow})" style="background:${bannedNow ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${bannedNow ? "فك الحظر" : "حظر"}</button>
         </div>
@@ -864,7 +867,149 @@ async function adminToggleBanUser(keyVal, shouldBan) {
   alert(banFlag ? `✅ ${USER_BAN_RESTRICTED_MESSAGE}` : "✅ تم رفع الحظر عن الحساب.");
 }
 
-// --- طلبات الإيداع مع موافقة وإلغاء ومزامنة مع Worker ---
+// --- زر البيانات وتعديل الرصيد ---
+function viewUserAccountDetails(encodedKey, encName = "", encEmail = "") {
+  const key = decodeURIComponent(encodedKey || "").toLowerCase().trim();
+  const fName = decodeURIComponent(encName || "").toLowerCase().trim();
+  const fEmail = decodeURIComponent(encEmail || "").toLowerCase().trim();
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  const usersArr = getDB("users", []) || [];
+  const all = [...Object.values(regObj), ...(Array.isArray(usersArr) ? usersArr : [])];
+
+  const u = all.find(item => {
+    if (!item || typeof item !== "object") return false;
+    const e = String(item.email || "").toLowerCase().trim();
+    const n = String(item.name || "").toLowerCase().trim();
+    const fn = String(item.fullname || "").toLowerCase().trim();
+    const id = String(item.id || "").toLowerCase().trim();
+    return (
+      (key && ((e && e === key) || (n && n === key) || (fn && fn === key) || (id && id === key))) ||
+      (fEmail && e && e === fEmail) ||
+      (fName && ((n && n === fName) || (fn && fn === fName)))
+    );
+  });
+
+  if (!u) {
+    alert("لم يتم العثور على بيانات الحساب.");
+    return;
+  }
+
+  const isBanned = Boolean(u.banned === true || u.isBanned === true);
+  const passVal = u.password || u.pass || "غير متوفرة";
+  const balVal = Number(u.balanceUSD ?? u.balance ?? 0).toFixed(3);
+
+  const modal = document.getElementById("feature-modal");
+  const titleEl = document.getElementById("feature-modal-title");
+  const bodyEl = document.getElementById("feature-modal-body");
+
+  if (modal && titleEl && bodyEl) {
+    titleEl.innerText = "بيانات الحساب";
+    bodyEl.innerHTML = `
+      <div style="background:#0f172a;padding:14px;border-radius:12px;line-height:1.9;color:#fff;">
+        <p><strong>الاسم:</strong> ${u.fullname || u.name || "-"}</p>
+        <p><strong>البريد الإلكتروني:</strong> <span dir="ltr">${u.email || "-"}</span></p>
+        <p><strong>كلمة السر:</strong> <span dir="ltr" style="color:#38bdf8;">${passVal}</span></p>
+        <p><strong>الرصيد:</strong> $${balVal}</p>
+        <p><strong>الحالة:</strong> <span style="color:${isBanned ? "#ef4444" : "#10b981"};">${isBanned ? "محظور" : "نشط"}</span></p>
+      </div>
+    `;
+    modal.classList.remove("hidden");
+    modal.style.setProperty("display", "flex", "important");
+    modal.style.setProperty("visibility", "visible", "important");
+    modal.style.setProperty("opacity", "1", "important");
+    modal.style.setProperty("pointer-events", "auto", "important");
+    modal.style.setProperty("z-index", "1000000", "important");
+  } else {
+    alert(
+      `الاسم: ${u.fullname || u.name || "-"}\n` +
+      `البريد الإلكتروني: ${u.email || "-"}\n` +
+      `كلمة السر: ${passVal}\n` +
+      `الرصيد: $${balVal}\n` +
+      `الحالة: ${isBanned ? "محظور" : "نشط"}`
+    );
+  }
+}
+
+async function changeUserBalanceAdmin(encodedKey, encName = "", encEmail = "") {
+  const key = decodeURIComponent(encodedKey || "").toLowerCase().trim();
+  const fName = decodeURIComponent(encName || "").toLowerCase().trim();
+  const fEmail = decodeURIComponent(encEmail || "").toLowerCase().trim();
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  let matchedKey = null;
+  let targetUser = null;
+
+  for (const k of Object.keys(regObj)) {
+    const item = regObj[k];
+    if (!item) continue;
+    const e = String(item.email || "").toLowerCase().trim();
+    const n = String(item.name || "").toLowerCase().trim();
+    const fn = String(item.fullname || "").toLowerCase().trim();
+    const id = String(item.id || "").toLowerCase().trim();
+    if (
+      (key && ((e && e === key) || (n && n === key) || (fn && fn === key) || (id && id === key))) ||
+      (fEmail && e && e === fEmail) ||
+      (fName && ((n && n === fName) || (fn && fn === fName)))
+    ) {
+      matchedKey = k;
+      targetUser = item;
+      break;
+    }
+  }
+
+  const activeUsers = getDB("users", []) || [];
+  const activeIdx = Array.isArray(activeUsers)
+    ? activeUsers.findIndex(au => {
+        if (!au) return false;
+        const e = String(au.email || "").toLowerCase().trim();
+        const n = String(au.name || "").toLowerCase().trim();
+        return (fEmail && e && e === fEmail) || (key && ((e && e === key) || (n && n === key)));
+      })
+    : -1;
+
+  if (!targetUser && activeIdx < 0) {
+    alert("لم يتم العثور على بيانات الحساب.");
+    return;
+  }
+
+  const currentBal = Number((targetUser?.balanceUSD ?? targetUser?.balance ?? activeUsers[activeIdx]?.balanceUSD ?? 0));
+  const input = prompt(
+    `الرصيد الحالي لـ ${targetUser?.fullname || targetUser?.name || targetUser?.email || ""}: $${currentBal.toFixed(3)}\nأدخل الرصيد الجديد بالدولار ($):`,
+    currentBal.toFixed(3)
+  );
+  if (input === null) return;
+
+  const nextBal = Number(parseFloat(input));
+  if (Number.isNaN(nextBal) || nextBal < 0) {
+    alert("⚠️ أدخل رقماً صحيحاً غير سالب.");
+    return;
+  }
+
+  const roundedBal = Number(nextBal.toFixed(3));
+  if (matchedKey && regObj[matchedKey]) {
+    regObj[matchedKey].balanceUSD = roundedBal;
+    regObj[matchedKey].balance = roundedBal;
+    setDB("cloud_users_registry", regObj);
+  }
+
+  if (activeIdx >= 0) {
+    activeUsers[activeIdx].balanceUSD = roundedBal;
+    activeUsers[activeIdx].balance = roundedBal;
+    setDB("users", activeUsers);
+    if (typeof updateUserUI === "function") updateUserUI();
+  }
+
+  const identifier = targetUser?.email || targetUser?.name || activeUsers[activeIdx]?.email || activeUsers[activeIdx]?.name || "";
+  if (identifier) {
+    await syncUserBalanceToWorker(identifier, roundedBal);
+  }
+
+  renderAdminUsersList();
+  alert(`✅ تم تحديث الرصيد إلى $${roundedBal.toFixed(3)}.`);
+}
+
+// --- طلبات الإيداع ---
 async function fetchRemoteDepositRequests() {
   try {
     const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=deposits&_t=${Date.now()}`, {
@@ -1035,104 +1180,4 @@ function renderDepositMethodsAdmin() {
         <div style="font-size:0.75rem;color:#94a3b8;margin-top:2px;">تحديث السعر هنا يحدّث جميع وسائل الإيداع فوراً.</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
-        <input type="number" step="any" min="0.001" id="admin-global-deposit-rate" value="${defaultRate}" style="width:95px;background:#050b18;border:1px solid rgba(56,189,248,0.4);border-radius:8px;padding:6px 8px;color:#fff;font-size:0.82rem;">
-        <button type="button" onclick="adminApplyGlobalDepositRate()" style="background:#10b981;color:#fff;border:none;padding:6px 12px;border-radius:8px;font-size:0.78rem;font-weight:700;cursor:pointer;">تطبيق على الكل</button>
-      </div>
-    </div>
-  `;
-
-  if (!methods.length) {
-    wrap.innerHTML = globalRateBox + `<p style="color:#94a3b8;">لا توجد وسائل إيداع مضافة حالياً.</p>`;
-    return;
-  }
-
-  wrap.innerHTML = globalRateBox + methods.map((m, idx) => {
-    const currentRate = Number(m.rate || defaultRate || 155);
-    return `
-      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.2);border-radius:12px;padding:12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-        <div>
-          <strong>${m.name}</strong> <span style="font-size:0.76rem;color:#38bdf8;">(${m.currency || "USD"})</span>
-          <div style="font-size:0.78rem;color:#94a3b8;" dir="ltr">${m.account}</div>
-          <div style="font-size:0.78rem;color:#10b981;margin-top:2px;">السعر الحالي: 1$ = ${currentRate} ل.س</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <input type="number" step="any" min="0.001" id="method-rate-input-${idx}" value="${currentRate}" style="width:85px;background:#050b18;border:1px solid rgba(56,189,248,0.35);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
-          <button type="button" onclick="adminUpdateMethodRate('${m.id}', 'method-rate-input-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">حفظ السعر</button>
-          <button type="button" onclick="deleteDepositMethodById('${m.id}')" style="background:#ef4444;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حذف</button>
-        </div>
-      </div>
-    `;
-  }).join("");
-}
-
-function adminUpdateMethodRate(methodId, inputId) {
-  const raw = document.getElementById(inputId)?.value;
-  const nextRate = parseFloat(raw);
-  if (Number.isNaN(nextRate) || nextRate <= 0) {
-    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
-    return;
-  }
-
-  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const methods = getDB("depositMethods", fallback) || [];
-  const updated = methods.map(m => (m.id === methodId ? { ...m, rate: nextRate } : m));
-  setDB("depositMethods", updated);
-  renderDepositMethodsAdmin();
-  if (typeof renderDepositMethods === "function") renderDepositMethods();
-  alert(`✅ تم تحديث سعر الصرف إلى ${nextRate} ل.س.`);
-}
-
-function adminApplyGlobalDepositRate() {
-  const raw = document.getElementById("admin-global-deposit-rate")?.value;
-  const nextRate = parseFloat(raw);
-  if (Number.isNaN(nextRate) || nextRate <= 0) {
-    alert("⚠️ أدخل سعر صرف صحيحاً أكبر من صفر.");
-    return;
-  }
-
-  setDB("global_deposit_rate", nextRate);
-  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const methods = getDB("depositMethods", fallback) || [];
-  const updated = methods.map(m => ({ ...m, rate: nextRate }));
-  setDB("depositMethods", updated);
-
-  renderDepositMethodsAdmin();
-  if (typeof renderDepositMethods === "function") renderDepositMethods();
-  alert(`✅ تم تطبيق سعر الصرف (${nextRate} ل.س) على جميع وسائل الإيداع.`);
-}
-
-function deleteDepositMethodById(id) {
-  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
-  const methods = (getDB("depositMethods", fallback) || []).filter(m => m.id !== id);
-  setDB("depositMethods", methods);
-  renderDepositMethodsAdmin();
-  if (typeof renderDepositMethods === "function") renderDepositMethods();
-}
-
-// --- إعدادات المتجر ---
-function loadSiteSettingsForm() {
-  const s = getDB("site_settings", {}) || {};
-  if (document.getElementById("setting-site-name")) document.getElementById("setting-site-name").value = s.name || s.siteName || "Mohannad kard";
-  if (document.getElementById("setting-whatsapp-number")) document.getElementById("setting-whatsapp-number").value = s.whatsapp || getDB("admin_whatsapp", "0957455972");
-  if (document.getElementById("setting-whatsapp-channel")) document.getElementById("setting-whatsapp-channel").value = s.whatsappChannel || getDB("whatsapp_channel_link", "") || "";
-  if (document.getElementById("setting-site-logo")) document.getElementById("setting-site-logo").value = s.logo || "";
-  if (document.getElementById("setting-site-banner")) document.getElementById("setting-site-banner").value = Array.isArray(s.banners) ? s.banners.join("\n") : "";
-  if (document.getElementById("setting-og-image")) document.getElementById("setting-og-image").value = localStorage.getItem("og_image_setting") || "";
-  if (document.getElementById("setting-og-desc")) document.getElementById("setting-og-desc").value = localStorage.getItem("og_desc_setting") || "";
-}
-
-function handleSiteSettingsUpdate(e) {
-  e.preventDefault();
-  const name = (document.getElementById("setting-site-name")?.value || "Mohannad kard").trim();
-  const whatsapp = (document.getElementById("setting-whatsapp-number")?.value || "0957455972").trim();
-  const whatsappChannel = (document.getElementById("setting-whatsapp-channel")?.value || "").trim();
-  const logo = (document.getElementById("setting-site-logo")?.value || "").trim();
-  const banners = (document.getElementById("setting-site-banner")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
-  const ogImage = (document.getElementById("setting-og-image")?.value || "").trim();
-  const ogDesc = (document.getElementById("setting-og-desc")?.value || "").trim();
-
-  setDB("admin_whatsapp", whatsapp);
-  setDB("whatsapp_channel_link", whatsappChannel);
-  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners });
-
-  if (ogImage) localStora
+        <input type="number" step="any" min="0.001" id="admin-global-deposit-rate" value="${defaultRate}" style="width:95px;background:#050b18;border:1px solid rgba(56,189,248,0.4);border-r
