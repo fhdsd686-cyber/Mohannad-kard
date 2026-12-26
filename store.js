@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، والتسعير من المورد) ---
+// --- store.js (كامل: الإعدادات، الإيداع، الأقسام، قفل الحظر، التسعير من المورد، ومزامنة المستخدمين والرصيد) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -307,7 +307,6 @@ function getCurrentUserWholesaleDiscountPercent() {
   return globalDisc;
 }
 
-// حساب السعر من سعر المورد الخام أولاً ثم إضافة النسبة ثم خصم الجملة
 function calculateProductFinalPrice(product) {
   if (!product) return 0;
   const supplierPrice = Number(product.supplierPriceUSD !== undefined ? product.supplierPriceUSD : (product.priceUSD || 0));
@@ -393,6 +392,11 @@ function showOrderDetailsModal(orderId) {
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
   modal.classList.remove("hidden");
+  modal.style.setProperty("display", "flex", "important");
+  modal.style.setProperty("visibility", "visible", "important");
+  modal.style.setProperty("opacity", "1", "important");
+  modal.style.setProperty("pointer-events", "auto", "important");
+  modal.style.setProperty("z-index", "999999", "important");
 }
 
 function openFeatureModal(type) {
@@ -440,9 +444,19 @@ function openFeatureModal(type) {
     </div>`;
   }
   modal.classList.remove("hidden");
+  modal.style.setProperty("display", "flex", "important");
+  modal.style.setProperty("visibility", "visible", "important");
+  modal.style.setProperty("opacity", "1", "important");
+  modal.style.setProperty("pointer-events", "auto", "important");
+  modal.style.setProperty("z-index", "999999", "important");
 }
 
-function closeFeatureModal() { document.getElementById("feature-modal")?.classList.add("hidden"); }
+function closeFeatureModal() {
+  const modal = document.getElementById("feature-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.setProperty("display", "none", "important");
+}
 
 function checkMaintenanceGate() {
   const modal = document.getElementById("maintenance-modal");
@@ -706,7 +720,6 @@ function onPackageSelectChange() {
   if (usdPill) usdPill.innerText = `$ ${totalUSD.toFixed(3)}`;
   if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
-// --- store.js (الجزء 2/2: إتمام الطلب، مزامنة الكتالوج والرصيد مع Worker، وأزرار إدارة المستخدمين) ---
 
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
@@ -1014,3 +1027,6 @@ function toggleSidebar(force) {
     setTimeout(window.pullCatalogAndSettingsFromWorker, 200);
   }
 })();
+
+// ==========================================
+// أزرار عرض البيانات + تغيير رصيد + حظر/فك حظر + حذف + مزا
