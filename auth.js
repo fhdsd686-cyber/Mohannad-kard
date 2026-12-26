@@ -1,4 +1,4 @@
-// --- auth.js (إدارة الحسابات + حساب الأدمن + تغيير البريد الإلكتروني + تسجيل تاريخ الإنشاء + إرسال للـ Worker) ---
+// --- auth.js (إدارة الحسابات + حساب الأدمن + مزامنة تسجيل الدخول مع Worker + تغيير البريد الإلكتروني) ---
 
 const AUTH_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 
@@ -20,6 +20,7 @@ const ADMIN_ACCOUNT_SEED = {
 };
 
 let isSignupMode = false;
+let isAuthSubmitting = false;
 
 function sendUserToWorkerBackground(userObj) {
   if (!userObj || !userObj.name) return;
@@ -35,29 +36,88 @@ function sendUserToWorkerBackground(userObj) {
   } catch (e) {}
 }
 
+function mergeAccountLists(localList, remoteList) {
+  const map = new Map();
+
+  const put = (u) => {
+    if (!u || typeof u !== "object") return;
+    const key = String(u.email || u.username || u.name || u.id || "").trim().toLowerCase();
+    if (!key) return;
+    const prev = map.get(key) || {};
+    const isAdminFlag = Boolean(
+      u.isAdmin === true ||
+      prev.isAdmin === true ||
+      u.role === "الأسطورة" ||
+      (u.email && String(u.email).toLowerCase().trim() === ADMIN_ACCOUNT_SEED.email.toLowerCase()) ||
+      (u.name && String(u.name).toLowerCase().trim() === ADMIN_ACCOUNT_SEED.name.toLowerCase())
+    );
+    const mergedUser = {
+      ...prev,
+      ...u,
+      password: u.password !== undefined && u.password !== "" ? u.password : (prev.password || ""),
+      isAdmin: isAdminFlag,
+      role: isAdminFlag ? (u.role || prev.role || "الأسطورة") : (u.role || prev.role || "عضو")
+    };
+    map.set(key, mergedUser);
+  };
+
+  (Array.isArray(localList) ? localList : []).forEach(put);
+  (Array.isArray(remoteList) ? remoteList : []).forEach(put);
+
+  const adminKey = ADMIN_ACCOUNT_SEED.email.toLowerCase();
+  const adminByNameKey = ADMIN_ACCOUNT_SEED.name.toLowerCase();
+  const existingAdmin = map.get(adminKey) || map.get(adminByNameKey);
+  if (!existingAdmin) {
+    map.set(adminKey, { ...ADMIN_ACCOUNT_SEED });
+  } else {
+    map.set(adminKey, {
+      ...ADMIN_ACCOUNT_SEED,
+      ...existingAdmin,
+      password: existingAdmin.password || ADMIN_ACCOUNT_SEED.password,
+      isAdmin: true,
+      role: existingAdmin.role || ADMIN_ACCOUNT_SEED.role
+    });
+  }
+
+  return Array.from(map.values());
+}
+
 function getAccountsRegistry() {
   const reg = getDB("cloud_users_registry", {});
   const list = Array.isArray(reg) ? reg : Object.values(reg || {});
-  const adminKey = ADMIN_ACCOUNT_SEED.email.toLowerCase();
-  const hasAdmin = list.some(
-    u => u && ((u.email && u.email.toLowerCase() === adminKey) || (u.name && u.name.toLowerCase() === ADMIN_ACCOUNT_SEED.name.toLowerCase()))
-  );
-  if (!hasAdmin) {
-    list.unshift({ ...ADMIN_ACCOUNT_SEED });
-    saveAccountsRegistry(list);
-  }
-  return list;
+  const merged = mergeAccountLists(list, []);
+  saveAccountsRegistry(merged);
+  return merged;
 }
 
 function saveAccountsRegistry(list) {
   const objMap = {};
-  (Array.isArray(list) ? list : []).forEach(u => {
+  const arr = Array.isArray(list) ? list : Object.values(list || {});
+  arr.forEach(u => {
     if (!u) return;
-    const key = (u.email || u.username || u.name || u.id || "").toString().trim().toLowerCase();
+    const key = String(u.email || u.username || u.name || u.id || "").trim().toLowerCase();
     if (key) objMap[key] = u;
   });
   setDB("cloud_users_registry", objMap);
-  setDB("users_list", Array.isArray(list) ? list : Object.values(objMap));
+  setDB("users_list", Object.values(objMap));
+}
+
+async function syncUsersFromWorkerNow() {
+  const currentLocal = getAccountsRegistry();
+  try {
+    const res = await fetch(`${AUTH_WORKER_URL}/?action=users&_t=${Date.now()}`, {
+      method: "GET",
+      cache: "no-store"
+    });
+    if (!res.ok) return currentLocal;
+    const data = await res.json();
+    const remoteUsers = Array.isArray(data?.users) ? data.users : [];
+    const merged = mergeAccountLists(currentLocal, remoteUsers);
+    saveAccountsRegistry(merged);
+    return merged;
+  } catch (e) {
+    return currentLocal;
+  }
 }
 
 function getActiveSessionUser() {
@@ -77,12 +137,7 @@ function setActiveSessionUser(userObj) {
 }
 
 function checkAuthGate() {
-  const active = getActiveSessionUser();
-  if (!active) {
-    if (typeof updateUserUI === "function") updateUserUI();
-  } else {
-    if (typeof updateUserUI === "function") updateUserUI();
-  }
+  if (typeof updateUserUI === "function") updateUserUI();
 }
 
 function openAuthModal(forceSignup = false) {
@@ -90,6 +145,7 @@ function openAuthModal(forceSignup = false) {
   isSignupMode = Boolean(forceSignup);
   syncAuthModalUI();
   document.getElementById("auth-modal")?.classList.remove("hidden");
+  syncUsersFromWorkerNow();
 }
 
 function closeAuthModal() {
@@ -144,8 +200,10 @@ function syncAuthModalUI() {
   }
 }
 
-function handleAuthSubmit(e) {
+async function handleAuthSubmit(e) {
   e.preventDefault();
+  if (isAuthSubmitting) return;
+
   const identifier = (document.getElementById("auth-identifier")?.value || "").trim();
   const password = (document.getElementById("auth-password")?.value || "").trim();
   const fullname = (document.getElementById("auth-fullname")?.value || "").trim();
@@ -156,81 +214,119 @@ function handleAuthSubmit(e) {
     return;
   }
 
-  let registry = getAccountsRegistry();
+  const submitBtn = document.getElementById("auth-action-btn");
+  const prevBtnText = submitBtn ? submitBtn.innerText : "";
+  isAuthSubmitting = true;
+  if (submitBtn) {
+    submitBtn.disabled = true;
+    submitBtn.innerText = "جاري التحقق...";
+  }
 
-  if (isSignupMode) {
-    if (!fullname || !signupEmail) {
-      alert("⚠️ يرجى إدخال الاسم الكامل والبريد الإلكتروني.");
+  try {
+    let registry = await syncUsersFromWorkerNow();
+
+    if (isSignupMode) {
+      if (!fullname || !signupEmail) {
+        alert("⚠️ يرجى إدخال الاسم الكامل والبريد الإلكتروني.");
+        return;
+      }
+      const exists = registry.some(
+        u => u && (
+          (u.email && String(u.email).toLowerCase().trim() === signupEmail.toLowerCase()) ||
+          (u.name && String(u.name).toLowerCase().trim() === identifier.toLowerCase())
+        )
+      );
+      if (exists) {
+        alert("⚠️ هذا البريد الإلكتروني أو اسم المستخدم مسجل مسبقاً.");
+        return;
+      }
+
+      const newUser = {
+        id: "usr_" + Date.now(),
+        name: identifier,
+        fullname: fullname,
+        username: identifier,
+        email: signupEmail,
+        password: password,
+        role: "عضو",
+        isAdmin: false,
+        balanceUSD: 0,
+        balance: 0,
+        phone: "",
+        whatsapp: "",
+        createdAt: new Date().toLocaleString("ar-SY"),
+        avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
+      };
+
+      registry.push(newUser);
+      saveAccountsRegistry(registry);
+      setActiveSessionUser(newUser);
+      sendUserToWorkerBackground(newUser);
+      closeAuthModal();
+      if (typeof updateUserUI === "function") updateUserUI();
+      if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+      if (typeof pullCatalogAndSettingsFromWorker === "function") pullCatalogAndSettingsFromWorker();
+      alert("✅ تم إنشاء الحساب وتسجيل الدخول بنجاح!");
       return;
     }
-    const exists = registry.some(
-      u => u && ((u.email && u.email.toLowerCase() === signupEmail.toLowerCase()) || (u.name && u.name.toLowerCase() === identifier.toLowerCase()))
-    );
-    if (exists) {
-      alert("⚠️ هذا البريد الإلكتروني أو اسم المستخدم مسجل مسبقاً.");
+
+    const idLower = identifier.toLowerCase();
+    let matched = registry.find(u => {
+      if (!u) return false;
+      const matchName = u.name && String(u.name).toLowerCase().trim() === idLower;
+      const matchFull = u.fullname && String(u.fullname).toLowerCase().trim() === idLower;
+      const matchUser = u.username && String(u.username).toLowerCase().trim() === idLower;
+      const matchEmail = u.email && String(u.email).toLowerCase().trim() === idLower;
+      return (matchName || matchFull || matchUser || matchEmail) && String(u.password || "").trim() === password;
+    });
+
+    const isAdminId =
+      idLower === ADMIN_ACCOUNT_SEED.email.toLowerCase() ||
+      idLower === ADMIN_ACCOUNT_SEED.name.toLowerCase();
+
+    if (!matched && isAdminId && password === ADMIN_ACCOUNT_SEED.password) {
+      matched = { ...ADMIN_ACCOUNT_SEED };
+      registry = mergeAccountLists(registry, [matched]);
+      saveAccountsRegistry(registry);
+      sendUserToWorkerBackground(matched);
+    }
+
+    if (!matched) {
+      alert("❌ بيانات الدخول أو كلمة المرور غير صحيحة.");
       return;
     }
 
-    const newUser = {
-      id: "usr_" + Date.now(),
-      name: identifier,
-      fullname: fullname,
-      username: identifier,
-      email: signupEmail,
-      password: password,
-      role: "عضو",
-      isAdmin: false,
-      balanceUSD: 0,
-      balance: 0,
-      phone: "",
-      whatsapp: "",
-      createdAt: new Date().toLocaleString("ar-SY"),
-      avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
-    };
+    if (matched.banned === true || matched.isBanned === true || matched.status === "banned") {
+      alert("تم تقييد حسابك من الإدارة");
+      return;
+    }
 
-    registry.push(newUser);
-    saveAccountsRegistry(registry);
-    setActiveSessionUser(newUser);
-    sendUserToWorkerBackground(newUser);
+    const sessionUser = { ...matched };
+    if (isAdminId) {
+      sessionUser.isAdmin = true;
+      sessionUser.role = sessionUser.role || "الأسطورة";
+    }
+
+    setActiveSessionUser(sessionUser);
     closeAuthModal();
     if (typeof updateUserUI === "function") updateUserUI();
     if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-    alert("✅ تم إنشاء الحساب وتسجيل الدخول بنجاح!");
-    return;
+    if (typeof pullCatalogAndSettingsFromWorker === "function") pullCatalogAndSettingsFromWorker();
+    alert(`✅ أهلاً بك ${sessionUser.fullname || sessionUser.name}!`);
+  } finally {
+    isAuthSubmitting = false;
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerText = prevBtnText || (isSignupMode ? "إنشاء الحساب" : "تسجيل الدخول");
+    }
   }
-
-  const idLower = identifier.toLowerCase();
-  const matched = registry.find(u => {
-    if (!u) return false;
-    const matchName = u.name && u.name.toLowerCase() === idLower;
-    const matchFull = u.fullname && u.fullname.toLowerCase() === idLower;
-    const matchUser = u.username && u.username.toLowerCase() === idLower;
-    const matchEmail = u.email && u.email.toLowerCase() === idLower;
-    return (matchName || matchFull || matchUser || matchEmail) && String(u.password) === password;
-  });
-
-  if (!matched) {
-    alert("❌ بيانات الدخول أو كلمة المرور غير صحيحة.");
-    return;
-  }
-
-  if (matched.banned || matched.isBanned || matched.status === "banned") {
-    alert("🚫 هذا الحساب محظور حالياً.");
-    return;
-  }
-
-  setActiveSessionUser({ ...matched });
-  closeAuthModal();
-  if (typeof updateUserUI === "function") updateUserUI();
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  alert(`✅ أهلاً بك ${matched.fullname || matched.name}!`);
 }
 
-function handleForgotPassword() {
+async function handleForgotPassword() {
   const idInput = (document.getElementById("auth-identifier")?.value || "").trim().toLowerCase();
-  const registry = getAccountsRegistry();
+  const registry = await syncUsersFromWorkerNow();
   const found = registry.find(
-    u => u && ((u.email && u.email.toLowerCase() === idInput) || (u.name && u.name.toLowerCase() === idInput))
+    u => u && ((u.email && String(u.email).toLowerCase().trim() === idInput) || (u.name && String(u.name).toLowerCase().trim() === idInput))
   );
   if (!found) {
     alert("ℹ️ اكتب اسم المستخدم أو البريد الإلكتروني أولاً ثم اضغط نسيت كلمة السر.");
@@ -288,7 +384,7 @@ function closeChangeEmailModal() {
   document.getElementById("change-email-modal")?.classList.add("hidden");
 }
 
-function handleChangeEmailSubmit(e) {
+async function handleChangeEmailSubmit(e) {
   e.preventDefault();
   const active = getActiveSessionUser();
   if (!active) {
@@ -310,10 +406,10 @@ function handleChangeEmailSubmit(e) {
     return;
   }
 
-  const registry = getAccountsRegistry();
+  const registry = await syncUsersFromWorkerNow();
   const newEmailLower = newEmail.toLowerCase();
   const duplicate = registry.some(
-    u => u && u.id !== active.id && u.email && u.email.toLowerCase() === newEmailLower
+    u => u && u.id !== active.id && u.email && String(u.email).toLowerCase().trim() === newEmailLower
   );
   if (duplicate) {
     alert("⚠️ هذا البريد الإلكتروني مستخدم في حساب آخر.");
@@ -327,8 +423,8 @@ function handleChangeEmailSubmit(e) {
   const updatedList = registry.map(u => {
     if (!u) return u;
     const sameId = active.id && u.id === active.id;
-    const sameOldEmail = oldEmailLower && u.email && u.email.toLowerCase() === oldEmailLower;
-    const sameName = active.name && u.name && u.name.toLowerCase() === active.name.toLowerCase();
+    const sameOldEmail = oldEmailLower && u.email && String(u.email).toLowerCase().trim() === oldEmailLower;
+    const sameName = active.name && u.name && String(u.name).toLowerCase().trim() === active.name.toLowerCase();
     if (sameId || sameOldEmail || sameName) {
       return { ...u, email: newEmail };
     }
@@ -345,5 +441,8 @@ function handleChangeEmailSubmit(e) {
 (function ensureAdminSeedOnLoad() {
   try {
     getAccountsRegistry();
+    setTimeout(() => {
+      syncUsersFromWorkerNow();
+    }, 300);
   } catch (e) {}
 })();
