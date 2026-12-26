@@ -623,7 +623,7 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
-// --- admin.js (الجزء 2/2: المستخدمون، البيانات/الرصيد، طلبات الإيداع، طرق الإيداع، الإعدادات، والمزامنة) ---
+// --- admin.js (الجزء 2/2: المستخدمون، البيانات/الرصيد، زر الحذف، طلبات الإيداع، طرق الإيداع، الإعدادات، والمزامنة) ---
 
 async function syncUserBalanceToWorker(identifier, balanceUSD) {
   if (!identifier) return;
@@ -750,6 +750,7 @@ function renderAdminUsersList() {
           <button type="button" onclick="changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#f59e0b;color:#050b18;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
           <button type="button" onclick="adminAdjustUserBalance('${safeKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
           <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!bannedNow})" style="background:${bannedNow ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${bannedNow ? "فك الحظر" : "حظر"}</button>
+          <button type="button" onclick="adminDeleteUser('${safeKey}')" style="background:#b91c1c;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حذف</button>
         </div>
       </div>
     `;
@@ -865,6 +866,62 @@ async function adminToggleBanUser(keyVal, shouldBan) {
   enforceActiveUserBanLock();
   renderAdminUsersList();
   alert(banFlag ? `✅ ${USER_BAN_RESTRICTED_MESSAGE}` : "✅ تم رفع الحظر عن الحساب.");
+}
+
+async function adminDeleteUser(keyVal) {
+  const kLower = String(keyVal || "").toLowerCase().trim();
+  if (!kLower) return;
+
+  if (kLower === "fhdsd686@gmail.com") {
+    alert("⚠️ لا يمكن حذف حساب الإدارة الرئيسي.");
+    return;
+  }
+
+  if (!confirm("هل أنت متأكد من حذف هذا الحساب نهائياً؟")) return;
+
+  let matchedId = String(keyVal || "").trim();
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  Object.keys(regObj).forEach(k => {
+    const u = regObj[k];
+    if (!u) return;
+    const match =
+      k.toLowerCase().trim() === kLower ||
+      (u.email && String(u.email).toLowerCase().trim() === kLower) ||
+      (u.name && String(u.name).toLowerCase().trim() === kLower);
+    if (match) {
+      matchedId = u.email || u.name || matchedId;
+      delete regObj[k];
+    }
+  });
+  setDB("cloud_users_registry", regObj);
+
+  const activeUsers = getDB("users", []);
+  if (Array.isArray(activeUsers) && activeUsers.length) {
+    const filteredActive = activeUsers.filter(au => {
+      if (!au) return true;
+      const match =
+        (au.email && String(au.email).toLowerCase().trim() === kLower) ||
+        (au.name && String(au.name).toLowerCase().trim() === kLower);
+      return !match;
+    });
+    setDB("users", filteredActive);
+    if (typeof updateUserUI === "function") updateUserUI();
+  }
+
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "delete_user",
+        identifier: matchedId
+      })
+    });
+  } catch (e) {}
+
+  renderAdminUsersList();
+  alert("✅ تم حذف الحساب.");
 }
 
 function viewUserAccountDetails(encodedKey, encName = "", encEmail = "") {
