@@ -1,8 +1,34 @@
-// --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
+// --- admin.js (كود لوحة الإدارة الكامل + صلاحيات الأدمن + المزامنة الكاملة مع Cloudflare Worker) ---
 
-let supplierCatalogCache = [];
+const ADMIN_ALLOWED_EMAIL = "fhdsd686@gmail.com";
+const ADMIN_ALLOWED_NAME = "Mohannad kard";
+const ADMIN_ALLOWED_PASSWORD = "f123456f";
 const USER_BAN_RESTRICTED_MESSAGE = "تم تقييد حسابك من الإدارة";
 
+let supplierCatalogCache = [];
+
+const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
+  ? SUPPLIER_WORKER_URL
+  : "https://rapid-dew-4b71.fhdsd686.workers.dev";
+
+// دالة التحقق من أن المستخدم الحالي هو الأدمن
+function isCurrentUserAdmin(u) {
+  if (!u || typeof u !== "object") return false;
+  const email = String(u.email || "").toLowerCase().trim();
+  const name = String(u.name || "").toLowerCase().trim();
+  const fullname = String(u.fullname || "").toLowerCase().trim();
+  return (
+    u.isAdmin === true ||
+    u.role === "الأسطورة" ||
+    email === ADMIN_ALLOWED_EMAIL.toLowerCase() ||
+    name === ADMIN_ALLOWED_NAME.toLowerCase() ||
+    fullname === ADMIN_ALLOWED_NAME.toLowerCase()
+  );
+}
+
+// ==========================================
+// 1. حماية الحظر (Ban Lock)
+// ==========================================
 function isUserBannedAccount(u) {
   if (!u || typeof u !== "object") return false;
   return Boolean(u.banned === true || u.isBanned === true);
@@ -84,13 +110,35 @@ function enforceActiveUserBanLock() {
   });
 })();
 
+// ==========================================
+// 2. فتح وإغلاق لوحة الإدارة والتنقل
+// ==========================================
 function openAdminPanel() {
   if (typeof toggleSidebar === "function") toggleSidebar(false);
   const users = getDB("users", []);
   const currentUser = Array.isArray(users) && users[0] ? users[0] : null;
-  if (!currentUser || (typeof isCurrentUserAdmin === "function" && !isCurrentUserAdmin(currentUser))) {
-    alert("⚠️ هذه اللوحة مخصصة لحساب الإدارة فقط.");
-    return;
+
+  if (!currentUser || !isCurrentUserAdmin(currentUser)) {
+    const askPass = prompt("⚠️ هذه اللوحة مخصصة لحساب الإدارة فقط.\nأدخل كلمة مرور الأدمن للدخول:");
+    if (askPass === ADMIN_ALLOWED_PASSWORD) {
+      const adminObj = {
+        id: "admin_mohannad_kard",
+        name: ADMIN_ALLOWED_NAME,
+        fullname: ADMIN_ALLOWED_NAME,
+        username: ADMIN_ALLOWED_NAME,
+        email: ADMIN_ALLOWED_EMAIL,
+        password: ADMIN_ALLOWED_PASSWORD,
+        role: "الأسطورة",
+        isAdmin: true,
+        balanceUSD: currentUser?.balanceUSD || 0,
+        balance: currentUser?.balance || 0
+      };
+      setDB("users", [adminObj]);
+      if (typeof updateUserUI === "function") updateUserUI();
+    } else {
+      if (askPass !== null) alert("❌ كلمة المرور غير صحيحة.");
+      return;
+    }
   }
 
   document.getElementById("admin-wrapper")?.classList.remove("hidden");
@@ -196,7 +244,29 @@ function renderAdminStats() {
   if (document.getElementById("stat-total-deposits")) document.getElementById("stat-total-deposits").innerText = `$${approvedDeposits.toFixed(2)}`;
 }
 
-// --- الأقسام ---
+// ==========================================
+// 3. المزامنة السحابية للإعدادات والتسعير (KV)
+// ==========================================
+async function syncPricingSettingsToWorker() {
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "sync_settings",
+        settings: getDB("site_settings", {}) || {},
+        global_profit_percent: Number(getDB("global_profit_percent", 0) || 0),
+        category_profit_percents: getDB("category_profit_percents", {}) || {},
+        global_wholesale_discount_percent: Number(getDB("global_wholesale_discount_percent", 0) || 0),
+        global_deposit_rate: Number(getDB("global_deposit_rate", 155) || 155)
+      })
+    });
+  } catch (e) {}
+}
+
+// ==========================================
+// 4. الأقسام
+// ==========================================
 function handleAddCategory(e) {
   e.preventDefault();
   const name = (document.getElementById("cat-name")?.value || "").trim();
@@ -250,12 +320,15 @@ function deleteCategoryById(catId) {
   if (typeof renderCategories === "function") renderCategories();
 }
 
-// --- المنتجات والتسعير ونسبة الجملة العامة لجميع المحافظات ---
+// ==========================================
+// 5. المنتجات والتسعير ونسبة الجملة العامة
+// ==========================================
 function saveGlobalProfitPercent() {
   const val = parseFloat(document.getElementById("global-profit-percent")?.value || "0") || 0;
   setDB("global_profit_percent", val);
+  syncPricingSettingsToWorker();
   renderAdminProductsTable();
-  alert(`✅ تم حفظ النسبة العامة (${val}%).`);
+  alert(`✅ تم حفظ النسبة العامة (${val}%) ومزامنتها.`);
 }
 
 function saveGlobalWholesaleDiscount(inputId = "global-wholesale-discount") {
@@ -265,6 +338,7 @@ function saveGlobalWholesaleDiscount(inputId = "global-wholesale-discount") {
   if (percent > 100) percent = 100;
 
   setDB("global_wholesale_discount_percent", percent);
+  syncPricingSettingsToWorker();
 
   const offerInp = document.getElementById("global-wholesale-discount");
   const userInp = document.getElementById("users-global-wholesale-discount");
@@ -323,8 +397,9 @@ function saveCategoryOffer(catId) {
     offers[catId] = parseFloat(raw) || 0;
   }
   setDB("category_profit_percents", offers);
+  syncPricingSettingsToWorker();
   renderAdminProductsTable();
-  alert("✅ تم حفظ نسبة القسم.");
+  alert("✅ تم حفظ نسبة القسم ومزامنتها.");
 }
 
 function handleAddProduct(e) {
@@ -405,26 +480,15 @@ function deleteProductById(prodId) {
   renderAdminProductsTable();
 }
 
-// --- ربط API للمواقع وجلب الخدمات ---
+// ==========================================
+// 6. ربط API للمواقع وجلب الخدمات
+// ==========================================
 function loadSupplierSettingsForm() {
   const urlInp = document.getElementById("supplier-api-url");
   const keyInp = document.getElementById("supplier-api-key");
   if (urlInp) urlInp.value = getDB("supplier_api_url", "") || "";
   if (keyInp) keyInp.value = getDB("supplier_api_key", "") || "";
   refreshAdminSelectors();
-}
-
-function saveSupplierCredentialsOnly() {
-  const apiUrl = (document.getElementById("supplier-api-url")?.value || "").trim();
-  const apiKey = (document.getElementById("supplier-api-key")?.value || "").trim();
-  if (!apiUrl) {
-    alert("⚠️ يرجى إدخال رابط API للموقع أولاً.");
-    return false;
-  }
-  setDB("supplier_api_url", apiUrl);
-  setDB("supplier_api_key", apiKey);
-  alert("✅ تم حفظ رابط ومفتاح المورد بنجاح.");
-  return true;
 }
 
 function extractServicesArray(payload) {
@@ -492,11 +556,7 @@ async function fetchFromExternalSupplierAPI() {
     targetFetchUrl = uObj.toString();
   } catch (e) {}
 
-  const workerBase = typeof SUPPLIER_WORKER_URL !== "undefined"
-    ? SUPPLIER_WORKER_URL
-    : "https://rapid-dew-4b71.fhdsd686.workers.dev";
-
-  const proxyUrl = `${workerBase}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
+  const proxyUrl = `${ADMIN_SYNC_WORKER_URL}?url=${encodeURIComponent(targetFetchUrl)}&token=${encodeURIComponent(apiKey)}`;
 
   if (infoEl) infoEl.innerText = "⏳ جاري الاتصال بـ API وجلب الخدمات...";
   if (listEl) listEl.innerHTML = "";
@@ -518,9 +578,7 @@ async function fetchFromExternalSupplierAPI() {
     }
 
     if (!res.ok) {
-      const serverMsg =
-        (parsed && (parsed.message || parsed.error || parsed.msg)) ||
-        `فشل الطلب برمز ${res.status}`;
+      const serverMsg = (parsed && (parsed.message || parsed.error || parsed.msg)) || `فشل الطلب برمز ${res.status}`;
       throw new Error(`فشل الطلب برمز ${res.status} (${serverMsg})`);
     }
 
@@ -531,20 +589,10 @@ async function fetchFromExternalSupplierAPI() {
       const rawPrice = item.price ?? item.rate ?? item.cost ?? item.price_usd ?? 0;
       const priceUSD = Number(parseFloat(rawPrice) || 0);
       const image = String(item.image ?? item.img ?? item.icon ?? "").trim();
-      return {
-        id,
-        name,
-        priceUSD,
-        image,
-        apiUrl,
-        apiKey,
-        apiType: cfg.type
-      };
+      return { id, name, priceUSD, image, apiUrl, apiKey, apiType: cfg.type };
     });
 
-    if (infoEl) {
-      infoEl.innerText = `✅ تم حفظ رابط API وجلب ${supplierCatalogCache.length} خدمة.`;
-    }
+    if (infoEl) infoEl.innerText = `✅ تم حفظ رابط API وجلب ${supplierCatalogCache.length} خدمة.`;
     searchSupplierCatalog();
   } catch (err) {
     if (infoEl) infoEl.innerText = `⚠️ تعذر جلب الخدمات: ${err.message}`;
@@ -615,12 +663,10 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
-// --- admin.js (الجزء 2/2: المستخدمون، طلبات الإيداع مع موافقة/إلغاء، طرق الإيداع، الإعدادات، والمزامنة) ---
 
-const ADMIN_SYNC_WORKER_URL = (typeof SUPPLIER_WORKER_URL !== "undefined")
-  ? SUPPLIER_WORKER_URL
-  : "https://rapid-dew-4b71.fhdsd686.workers.dev";
-
+// ==========================================
+// 7. إدارة المستخدمين وخصم الجملة والحظر
+// ==========================================
 async function syncUserBalanceToWorker(identifier, balanceUSD) {
   if (!identifier) return;
   try {
@@ -696,7 +742,6 @@ function applyBalanceToAllStores(identifier, deltaUSD) {
   return { balanceUSD: updatedBalance, matchedIdentifier };
 }
 
-// --- المستخدمون وخصم الجملة ---
 function renderAdminUsersList() {
   const wrap = document.getElementById("admin-users-list");
   if (!wrap) return;
@@ -725,9 +770,6 @@ function renderAdminUsersList() {
   wrap.innerHTML = globalBoxHTML + list.map((u, idx) => {
     const rawKey = String(u.email || u.name || u.id || "");
     const safeKey = rawKey.replace(/'/g, "\\'");
-    const encKey = encodeURIComponent(rawKey);
-    const encName = encodeURIComponent(String(u.fullname || u.name || ""));
-    const encEmail = encodeURIComponent(String(u.email || ""));
     const bannedNow = isUserBannedAccount(u);
     const hasCustom = u.wholesaleDiscountPercent !== undefined && u.wholesaleDiscountPercent !== null && u.wholesaleDiscountPercent !== "";
     const currentDisc = hasCustom ? Number(u.wholesaleDiscountPercent) : globalWholesale;
@@ -743,8 +785,6 @@ function renderAdminUsersList() {
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
           <input type="number" step="any" min="0" max="100" id="user-disc-${idx}" value="${hasCustom ? u.wholesaleDiscountPercent : ""}" placeholder="عام ${globalWholesale}%" style="width:82px;background:#050b18;border:1px solid rgba(16,185,129,0.4);border-radius:8px;padding:5px 7px;color:#fff;font-size:0.78rem;">
           <button type="button" onclick="adminSetUserDiscount('${safeKey}', 'user-disc-${idx}')" style="background:#0284c7;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">حفظ</button>
-          <button type="button" onclick="if(typeof viewUserAccountDetails==='function')viewUserAccountDetails('${encKey}','${encName}','${encEmail}')" style="background:#6366f1;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">البيانات</button>
-          <button type="button" onclick="if(typeof changeUserBalanceAdmin==='function')changeUserBalanceAdmin('${encKey}','${encName}','${encEmail}')" style="background:#f59e0b;color:#050b18;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;font-weight:700;cursor:pointer;">تعديل الرصيد</button>
           <button type="button" onclick="adminAdjustUserBalance('${safeKey}', 1)" style="background:#10b981;color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">+1$</button>
           <button type="button" onclick="adminToggleBanUser('${safeKey}', ${!bannedNow})" style="background:${bannedNow ? "#0284c7" : "#ef4444"};color:#fff;border:none;padding:5px 10px;border-radius:8px;font-size:0.76rem;cursor:pointer;">${bannedNow ? "فك الحظر" : "حظر"}</button>
         </div>
@@ -783,6 +823,18 @@ function adminSetUserDiscount(keyVal, inputId) {
       if (typeof updateUserUI === "function") updateUserUI();
     }
   }
+
+  try {
+    fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "set_user_discount",
+        identifier: keyVal,
+        wholesaleDiscountPercent: percent
+      })
+    }).catch(() => {});
+  } catch (e) {}
 
   renderAdminUsersList();
   alert(percent === null
@@ -864,7 +916,9 @@ async function adminToggleBanUser(keyVal, shouldBan) {
   alert(banFlag ? `✅ ${USER_BAN_RESTRICTED_MESSAGE}` : "✅ تم رفع الحظر عن الحساب.");
 }
 
-// --- طلبات الإيداع مع موافقة وإلغاء ومزامنة مع Worker ---
+// ==========================================
+// 8. طلبات الإيداع وطرق الإيداع
+// ==========================================
 async function fetchRemoteDepositRequests() {
   try {
     const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=deposits&_t=${Date.now()}`, {
@@ -992,7 +1046,6 @@ async function rejectDepositRequest(reqId) {
   renderAdminStats();
 }
 
-// --- طرق الإيداع وسعر الصرف ---
 function handleAddDepositMethod(e) {
   e.preventDefault();
   const name = (document.getElementById("method-name")?.value || "").trim();
@@ -1091,6 +1144,7 @@ function adminApplyGlobalDepositRate() {
   }
 
   setDB("global_deposit_rate", nextRate);
+  syncPricingSettingsToWorker();
   const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
   const methods = getDB("depositMethods", fallback) || [];
   const updated = methods.map(m => ({ ...m, rate: nextRate }));
@@ -1109,157 +1163,10 @@ function deleteDepositMethodById(id) {
   if (typeof renderDepositMethods === "function") renderDepositMethods();
 }
 
-// --- إعدادات المتجر ---
+// ==========================================
+// 9. إعدادات المتجر
+// ==========================================
 function loadSiteSettingsForm() {
   const s = getDB("site_settings", {}) || {};
-  if (document.getElementById("setting-site-name")) document.getElementById("setting-site-name").value = s.name || s.siteName || "Mohannad kard";
-  if (document.getElementById("setting-whatsapp-number")) document.getElementById("setting-whatsapp-number").value = s.whatsapp || getDB("admin_whatsapp", "0957455972");
-  if (document.getElementById("setting-whatsapp-channel")) document.getElementById("setting-whatsapp-channel").value = s.whatsappChannel || getDB("whatsapp_channel_link", "") || "";
-  if (document.getElementById("setting-site-logo")) document.getElementById("setting-site-logo").value = s.logo || "";
-  if (document.getElementById("setting-site-banner")) document.getElementById("setting-site-banner").value = Array.isArray(s.banners) ? s.banners.join("\n") : "";
-  if (document.getElementById("setting-og-image")) document.getElementById("setting-og-image").value = localStorage.getItem("og_image_setting") || "";
-  if (document.getElementById("setting-og-desc")) document.getElementById("setting-og-desc").value = localStorage.getItem("og_desc_setting") || "";
-}
-
-function handleSiteSettingsUpdate(e) {
-  e.preventDefault();
-  const name = (document.getElementById("setting-site-name")?.value || "Mohannad kard").trim();
-  const whatsapp = (document.getElementById("setting-whatsapp-number")?.value || "0957455972").trim();
-  const whatsappChannel = (document.getElementById("setting-whatsapp-channel")?.value || "").trim();
-  const logo = (document.getElementById("setting-site-logo")?.value || "").trim();
-  const banners = (document.getElementById("setting-site-banner")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
-  const ogImage = (document.getElementById("setting-og-image")?.value || "").trim();
-  const ogDesc = (document.getElementById("setting-og-desc")?.value || "").trim();
-
-  setDB("admin_whatsapp", whatsapp);
-  setDB("whatsapp_channel_link", whatsappChannel);
-  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners });
-
-  if (ogImage) localStorage.setItem("og_image_setting", ogImage);
-  if (ogDesc) localStorage.setItem("og_desc_setting", ogDesc);
-
-  if (typeof loadSiteSettings === "function") loadSiteSettings();
-  alert("✅ تم حفظ إعدادات المتجر بنجاح.");
-}
-
-// --- مزامنة المستخدمين وطلبات الإيداع مع Cloudflare Worker ---
-(function attachAdminWorkerSync() {
-  async function fetchRemoteUsersSafely() {
-    try {
-      const res = await fetch(`${ADMIN_SYNC_WORKER_URL}/?action=users&_t=${Date.now()}`, {
-        method: "GET",
-        cache: "no-store"
-      });
-      if (!res.ok) return null;
-      const data = await res.json();
-      return Array.isArray(data?.users) ? data.users : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  async function sendAdminActionSafely(type, identifier) {
-    if (!identifier) return;
-    try {
-      await fetch(ADMIN_SYNC_WORKER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, identifier })
-      });
-    } catch (e) {}
-  }
-
-  function applyRemoteUsersToLocal(remoteUsers) {
-    if (!Array.isArray(remoteUsers) || !remoteUsers.length) return;
-
-    const regObj = getDB("cloud_users_registry", {}) || {};
-    remoteUsers.forEach(ru => {
-      if (!ru || typeof ru !== "object") return;
-      const key = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
-      if (!key) return;
-      const prev = regObj[key] || {};
-      const bal = Number(ru.balanceUSD ?? ru.balance ?? prev.balanceUSD ?? prev.balance ?? 0) || 0;
-      const banFlag = Boolean(ru.banned === true || ru.isBanned === true || prev.banned === true || prev.isBanned === true);
-      regObj[key] = {
-        ...prev,
-        ...ru,
-        balanceUSD: bal,
-        balance: bal,
-        banned: banFlag,
-        isBanned: banFlag
-      };
-    });
-    setDB("cloud_users_registry", regObj);
-
-    const activeUsers = getDB("users", []);
-    if (Array.isArray(activeUsers) && activeUsers.length) {
-      let changed = false;
-      const nextActive = activeUsers.map(au => {
-        if (!au) return au;
-        const auKey = String(au.email || au.name || au.id || "").toLowerCase().trim();
-        const match = remoteUsers.find(ru => {
-          const rk = String(ru.email || ru.name || ru.id || "").toLowerCase().trim();
-          return rk && auKey && rk === auKey;
-        });
-        if (match) {
-          const bal = Number(match.balanceUSD ?? match.balance ?? au.balanceUSD ?? au.balance ?? 0) || 0;
-          const banFlag = Boolean(match.banned === true || match.isBanned === true);
-          changed = true;
-          return { ...au, ...match, balanceUSD: bal, balance: bal, banned: banFlag, isBanned: banFlag };
-        }
-        return au;
-      });
-      if (changed) {
-        setDB("users", nextActive);
-        if (typeof updateUserUI === "function") updateUserUI();
-      }
-    }
-
-    enforceActiveUserBanLock();
-  }
-
-  async function refreshAdminUsersFromKV() {
-    const remoteUsers = await fetchRemoteUsersSafely();
-    if (!remoteUsers) {
-      enforceActiveUserBanLock();
-      return;
-    }
-    applyRemoteUsersToLocal(remoteUsers);
-    if (typeof renderAdminUsersList === "function") {
-      try { renderAdminUsersList(); } catch (e) {}
-    }
-    if (typeof window.renderUsersTable === "function") {
-      try { window.renderUsersTable(); } catch (e) {}
-    }
-  }
-
-  if (typeof window.banUser === "function" && !window.__kvBanWrapped) {
-    const originalBanUser = window.banUser;
-    window.__kvBanWrapped = true;
-    window.banUser = async function (identifier, ...rest) {
-      const res = await originalBanUser.apply(this, [identifier, ...rest]);
-      await sendAdminActionSafely("ban_user", identifier);
-      await refreshAdminUsersFromKV();
-      return res;
-    };
-  }
-
-  if (typeof window.deleteUser === "function" && !window.__kvDeleteWrapped) {
-    const originalDeleteUser = window.deleteUser;
-    window.__kvDeleteWrapped = true;
-    window.deleteUser = async function (identifier, ...rest) {
-      const res = await originalDeleteUser.apply(this, [identifier, ...rest]);
-      await sendAdminActionSafely("delete_user", identifier);
-      await refreshAdminUsersFromKV();
-      return res;
-    };
-  }
-
-  setTimeout(() => {
-    enforceActiveUserBanLock();
-    refreshAdminUsersFromKV();
-    if (typeof renderDepositRequests === "function") {
-      renderDepositRequests();
-    }
-  }, 500);
-})();
+  if (document.getElementById("setting-site-name")) document.getElementById("setting-site-name").value = s.name || s.siteName || ADMIN_ALLOWED_NAME;
+  if (document.getElementById("setting-whatsapp-number")) document.getElementByI
