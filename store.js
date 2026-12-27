@@ -1207,15 +1207,19 @@ function toggleSidebar(force) {
   }
 })();
 
-// --- مزامنة حالة الطلب والرد القادم من المورد عند فتح تفاصيل الطلب ---
 (function enhanceOrderStatusAndSupplierReply() {
   if (typeof window.showOrderDetailsModal !== "function" || window.__mkEnhancedDetails) return;
   const origShowDetails = window.showOrderDetailsModal;
   window.__mkEnhancedDetails = true;
 
+  function isInvalidRouteErrorText(text) {
+    const t = String(text || "").toLowerCase();
+    return t.includes("could not be found") || t.includes("the route") || t.includes("not found");
+  }
+
   function extractSupplierReplyText(data) {
     if (!data || typeof data !== "object") return "";
-    return String(
+    const candidate = String(
       data.reply ||
       data.note ||
       data.message ||
@@ -1228,11 +1232,13 @@ function toggleSidebar(force) {
       data.data?.code ||
       ""
     ).trim();
+    if (!candidate || isInvalidRouteErrorText(candidate)) return "";
+    return candidate;
   }
 
   function mapSupplierStatus(rawVal, fallbackStatus) {
     const s = String(rawVal || "").toLowerCase().trim();
-    if (!s) return fallbackStatus;
+    if (!s || isInvalidRouteErrorText(s)) return fallbackStatus;
     if (
       s.includes("accept") ||
       s.includes("complet") ||
@@ -1263,6 +1269,10 @@ function toggleSidebar(force) {
     const order = orders.find(o => String(o.id) === String(orderId));
     if (!order || !bodyEl) return;
 
+    if (order.supplierReply && isInvalidRouteErrorText(order.supplierReply)) {
+      delete order.supplierReply;
+    }
+
     const supId = String(order.supplierOrderId || "").trim();
     if (!supId || supId.startsWith("ord_")) return;
 
@@ -1271,56 +1281,67 @@ function toggleSidebar(force) {
     const supCfg = getActiveSupplierConfig(matchedProd);
     if (!supCfg || !supCfg.checkUrl || !supCfg.token) return;
 
-    try {
-      const checkUrl = supCfg.type === "smm_panel"
-        ? `${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supId)}`
-        : `${supCfg.checkUrl}/${encodeURIComponent(supId)}`;
+    const candidates = supCfg.type === "smm_panel"
+      ? [`${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supId)}`]
+      : [
+          `${supCfg.baseUrl}/client/api/order/${encodeURIComponent(supId)}`,
+          `${supCfg.checkUrl}?order_id=${encodeURIComponent(supId)}`
+        ];
 
-      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkUrl)}&token=${encodeURIComponent(supCfg.token)}`);
-      const rawText = await res.text();
-      let data = null;
-      try { data = JSON.parse(rawText); } catch (e) {}
-      if (!data || typeof data !== "object") return;
+    for (const checkUrl of candidates) {
+      try {
+        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkUrl)}&token=${encodeURIComponent(supCfg.token)}`);
+        const rawText = await res.text();
+        if (!rawText || isInvalidRouteErrorText(rawText)) continue;
 
-      const nextStatus = mapSupplierStatus(
-        data.status || data.order_status || data.state || data.data?.status,
-        order.status
-      );
-      const responseTime = String(
-        data.response_time || data.duration || data.elapsed || data.data?.response_time || ""
-      ).trim();
-      const supplierReply = extractSupplierReplyText(data);
+        let data = null;
+        try { data = JSON.parse(rawText); } catch (e) {}
+        if (!data || typeof data !== "object") continue;
 
-      let changed = false;
-      if (nextStatus !== order.status) {
-        order.status = nextStatus;
-        changed = true;
-      }
-      if (responseTime && responseTime !== order.responseTime) {
-        order.responseTime = responseTime;
-        changed = true;
-      }
-      if (supplierReply && supplierReply !== order.supplierReply) {
-        order.supplierReply = supplierReply;
-        changed = true;
-      }
+        const rawMsg = String(data.message || data.error || "").trim();
+        if (rawMsg && isInvalidRouteErrorText(rawMsg)) continue;
 
-      if (changed) {
-        const updatedList = cleanupExpiredOrders24h().map(item =>
-          String(item.id) === String(order.id) ? { ...item, ...order } : item
+        const nextStatus = mapSupplierStatus(
+          data.status || data.order_status || data.state || data.data?.status,
+          order.status
         );
-        safeSetDB("orders", updatedList);
-      }
+        const responseTime = String(
+          data.response_time || data.duration || data.elapsed || data.data?.response_time || ""
+        ).trim();
+        const supplierReply = extractSupplierReplyText(data);
 
-      const extraLines = [
-        order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : "",
-        order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""
-      ].join("");
+        let changed = false;
+        if (nextStatus !== order.status) {
+          order.status = nextStatus;
+          changed = true;
+        }
+        if (responseTime && responseTime !== order.responseTime) {
+          order.responseTime = responseTime;
+          changed = true;
+        }
+        if (supplierReply && supplierReply !== order.supplierReply) {
+          order.supplierReply = supplierReply;
+          changed = true;
+        }
 
-      bodyEl.innerHTML = bodyEl.innerHTML.replace(
-        /<p><strong>الحالة:<\/strong>.*?<\/p>/i,
-        `<p><strong>الحالة:</strong> <span style="color:${order.status.includes("مقبول") ? "#10b981" : "#38bdf8"};">${order.status}</span></p>${extraLines}`
-      );
-    } catch (e) {}
+        if (changed) {
+          const updatedList = cleanupExpiredOrders24h().map(item =>
+            String(item.id) === String(order.id) ? { ...item, ...order } : item
+          );
+          safeSetDB("orders", updatedList);
+        }
+        break;
+      } catch (e) {}
+    }
+
+    const extraLines = [
+      order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : "",
+      order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""
+    ].join("");
+
+    bodyEl.innerHTML = bodyEl.innerHTML.replace(
+      /<p><strong>الحالة:<\/strong>.*?<\/p>/i,
+      `<p><strong>الحالة:</strong> <span style="color:${order.status.includes("مقبول") ? "#10b981" : "#38bdf8"};">${order.status}</span></p>${extraLines}`
+    );
   };
 })();
