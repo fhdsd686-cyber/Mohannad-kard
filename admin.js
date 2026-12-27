@@ -1424,3 +1424,94 @@ function handleSiteSettingsUpdate(e) {
     }
   }, 500);
 })();
+// --- حساب السعر النهائي وتحديث عرض الأسعار بعد حفظ النسب ---
+window.calculateProductFinalPrice = function (product, userOverride = null) {
+  if (!product || typeof product !== "object") return 0;
+
+  const baseCost = Number(
+    product.supplierPriceUSD !== undefined
+      ? product.supplierPriceUSD
+      : (product.priceUSD ?? product.price ?? 0)
+  );
+  if (Number.isNaN(baseCost) || baseCost <= 0) return 0;
+
+  let profitPercent = 0;
+  if (
+    product.customPercent !== undefined &&
+    product.customPercent !== null &&
+    String(product.customPercent).trim() !== ""
+  ) {
+    profitPercent = Number(product.customPercent) || 0;
+  } else {
+    const catOffers = typeof getDB === "function" ? (getDB("category_profit_percents", {}) || {}) : {};
+    const catId = product.categoryId || product.catId || "";
+    if (
+      catId &&
+      catOffers[catId] !== undefined &&
+      catOffers[catId] !== null &&
+      String(catOffers[catId]).trim() !== ""
+    ) {
+      profitPercent = Number(catOffers[catId]) || 0;
+    } else if (typeof getDB === "function") {
+      profitPercent = Number(getDB("global_profit_percent", 0)) || 0;
+    }
+  }
+
+  let finalPrice = baseCost * (1 + profitPercent / 100);
+  if (finalPrice < 0) finalPrice = 0;
+
+  const globalWholesale = typeof getDB === "function"
+    ? (Number(getDB("global_wholesale_discount_percent", 0)) || 0)
+    : 0;
+
+  const activeUser = userOverride || (() => {
+    try {
+      const uArr = typeof getDB === "function" ? getDB("users", []) : [];
+      return Array.isArray(uArr) && uArr[0] ? uArr[0] : null;
+    } catch (e) {
+      return null;
+    }
+  })();
+
+  let wholesalePercent = globalWholesale;
+  if (
+    activeUser &&
+    activeUser.wholesaleDiscountPercent !== undefined &&
+    activeUser.wholesaleDiscountPercent !== null &&
+    String(activeUser.wholesaleDiscountPercent).trim() !== ""
+  ) {
+    wholesalePercent = Number(activeUser.wholesaleDiscountPercent) || 0;
+  }
+
+  if (wholesalePercent > 0) {
+    const clampedDisc = Math.min(Math.max(wholesalePercent, 0), 100);
+    finalPrice = finalPrice * (1 - clampedDisc / 100);
+  }
+
+  return Number(finalPrice.toFixed(3));
+};
+
+(function attachPricingRefreshHooks() {
+  const fnNames = [
+    "saveGlobalProfitPercent",
+    "saveCategoryOffer",
+    "saveGlobalWholesaleDiscount",
+    "adminSetUserDiscount"
+  ];
+
+  fnNames.forEach(fnName => {
+    if (typeof window[fnName] === "function" && !window["__priceRefresh_" + fnName]) {
+      const orig = window[fnName];
+      window["__priceRefresh_" + fnName] = function (...args) {
+        const result = orig.apply(this, args);
+        if (typeof renderAdminProductsTable === "function") {
+          try { renderAdminProductsTable(); } catch (e) {}
+        }
+        if (typeof renderProducts === "function") {
+          try { renderProducts(); } catch (e) {}
+        }
+        return result;
+      };
+    }
+  });
+})();
