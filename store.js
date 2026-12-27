@@ -1134,3 +1134,42 @@ function toggleSidebar(force) {
     setTimeout(window.startBannerSlider, 200);
   }
 })();
+// --- تحديث الأسعار المعروضة ومزامنة النسب مع Worker عند الحفظ ---
+(function syncPricingChangesInStore() {
+  const WORKER_URL = SUPPLIER_WORKER_URL;
+  const pricingKeys = [
+    "global_profit_percent",
+    "category_profit_percents",
+    "global_wholesale_discount_percent"
+  ];
+
+  if (typeof window.setDB === "function" && !window.__mkPricingSetDB) {
+    const origSetDB = window.setDB;
+    window.__mkPricingSetDB = true;
+    window.setDB = function (key, val) {
+      origSetDB.apply(this, arguments);
+      if (pricingKeys.includes(key)) {
+        if (typeof onPackageSelectChange === "function") {
+          try { onPackageSelectChange(); } catch (e) {}
+        }
+        if (typeof renderAdminProductsTable === "function") {
+          try { renderAdminProductsTable(); } catch (e) {}
+        }
+        try {
+          fetch(WORKER_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              type: "sync_settings",
+              settings: {
+                global_profit_percent: Number(safeGetDB("global_profit_percent", 0) || 0),
+                category_profit_percents: safeGetDB("category_profit_percents", {}) || {},
+                global_wholesale_discount_percent: Number(safeGetDB("global_wholesale_discount_percent", 0) || 0)
+              }
+            })
+          }).catch(() => {});
+        } catch (e) {}
+      }
+    };
+  }
+})();
