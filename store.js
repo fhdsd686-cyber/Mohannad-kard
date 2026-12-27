@@ -424,6 +424,8 @@ function showOrderDetailsModal(orderId) {
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
     <p><strong>الحالة:</strong> ${order.status}</p>
+    ${order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : ""}
+    ${order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""}
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
@@ -526,7 +528,7 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير) ---
+// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، البانر، التسعير، ومزامنة حالة الطلب ورد المورد) ---
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -1204,6 +1206,7 @@ function toggleSidebar(force) {
     };
   }
 })();
+
 // --- مزامنة حالة الطلب والرد القادم من المورد عند فتح تفاصيل الطلب ---
 (function enhanceOrderStatusAndSupplierReply() {
   if (typeof window.showOrderDetailsModal !== "function" || window.__mkEnhancedDetails) return;
