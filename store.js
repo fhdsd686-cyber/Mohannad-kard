@@ -1204,3 +1204,120 @@ function toggleSidebar(force) {
     };
   }
 })();
+// --- مزامنة حالة الطلب والرد القادم من المورد عند فتح تفاصيل الطلب ---
+(function enhanceOrderStatusAndSupplierReply() {
+  if (typeof window.showOrderDetailsModal !== "function" || window.__mkEnhancedDetails) return;
+  const origShowDetails = window.showOrderDetailsModal;
+  window.__mkEnhancedDetails = true;
+
+  function extractSupplierReplyText(data) {
+    if (!data || typeof data !== "object") return "";
+    return String(
+      data.reply ||
+      data.note ||
+      data.message ||
+      data.code ||
+      data.pin ||
+      data.serial ||
+      data.data?.reply ||
+      data.data?.note ||
+      data.data?.message ||
+      data.data?.code ||
+      ""
+    ).trim();
+  }
+
+  function mapSupplierStatus(rawVal, fallbackStatus) {
+    const s = String(rawVal || "").toLowerCase().trim();
+    if (!s) return fallbackStatus;
+    if (
+      s.includes("accept") ||
+      s.includes("complet") ||
+      s.includes("approved") ||
+      s.includes("success") ||
+      s.includes("مقبول") ||
+      s.includes("مكتمل")
+    ) {
+      return "مقبول ✓";
+    }
+    if (
+      s.includes("cancel") ||
+      s.includes("reject") ||
+      s.includes("refund") ||
+      s.includes("ملغي") ||
+      s.includes("مرفوض")
+    ) {
+      return "ملغي ✕";
+    }
+    return fallbackStatus;
+  }
+
+  window.showOrderDetailsModal = async function (orderId) {
+    origShowDetails.apply(this, arguments);
+
+    const bodyEl = document.getElementById("feature-modal-body");
+    const orders = cleanupExpiredOrders24h();
+    const order = orders.find(o => String(o.id) === String(orderId));
+    if (!order || !bodyEl) return;
+
+    const supId = String(order.supplierOrderId || "").trim();
+    if (!supId || supId.startsWith("ord_")) return;
+
+    const allProducts = safeGetDB("products", []) || [];
+    const matchedProd = allProducts.find(p => p && p.name === order.packageName) || null;
+    const supCfg = getActiveSupplierConfig(matchedProd);
+    if (!supCfg || !supCfg.checkUrl || !supCfg.token) return;
+
+    try {
+      const checkUrl = supCfg.type === "smm_panel"
+        ? `${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supId)}`
+        : `${supCfg.checkUrl}/${encodeURIComponent(supId)}`;
+
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkUrl)}&token=${encodeURIComponent(supCfg.token)}`);
+      const rawText = await res.text();
+      let data = null;
+      try { data = JSON.parse(rawText); } catch (e) {}
+      if (!data || typeof data !== "object") return;
+
+      const nextStatus = mapSupplierStatus(
+        data.status || data.order_status || data.state || data.data?.status,
+        order.status
+      );
+      const responseTime = String(
+        data.response_time || data.duration || data.elapsed || data.data?.response_time || ""
+      ).trim();
+      const supplierReply = extractSupplierReplyText(data);
+
+      let changed = false;
+      if (nextStatus !== order.status) {
+        order.status = nextStatus;
+        changed = true;
+      }
+      if (responseTime && responseTime !== order.responseTime) {
+        order.responseTime = responseTime;
+        changed = true;
+      }
+      if (supplierReply && supplierReply !== order.supplierReply) {
+        order.supplierReply = supplierReply;
+        changed = true;
+      }
+
+      if (changed) {
+        const updatedList = cleanupExpiredOrders24h().map(item =>
+          String(item.id) === String(order.id) ? { ...item, ...order } : item
+        );
+        safeSetDB("orders", updatedList);
+      }
+
+      const extraLines = [
+        order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : "",
+        order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""
+      ].join("");
+
+      bodyEl.innerHTML = bodyEl.innerHTML.replace(
+        /<p><strong>الحالة:<\/strong>.*?<\/p>/i,
+        `<p><strong>الحالة:</strong> <span style="color:${order.status.includes("مقبول") ? "#10b981" : "#38bdf8"};">${order.status}</span></p>${extraLines}`
+      );
+    } catch (e) {}
+  };
+})();
