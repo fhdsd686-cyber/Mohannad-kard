@@ -11,7 +11,7 @@ let lastNotifCount = -1;
 
 const SUPPLIER_WORKER_URL = "https://rapid-dew-4b71.fhdsd686.workers.dev";
 const DEFAULT_SUPPLIER_BASE = "https://api.shams4store.com";
-const DEFAULT_SUPPLIER_TOKEN = "";
+const DEFAULT_SUPPLIER_TOKEN = "6a945ad12c4aae629d0eee57e2638d11af219d4871099bd7";
 const STORE_DB_PREFIX = (typeof DB_PREFIX !== "undefined") ? DB_PREFIX : "mk_v2_";
 const STORE_BAN_MESSAGE = "تم تقييد حسابك من الإدارة";
 
@@ -408,6 +408,16 @@ function toggleTheme() {
   initSavedTheme();
 }
 
+function sanitizeDisplayedReply(text) {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+  if (lower.includes("could not be found") || lower.includes("the route") || lower.includes("not found")) {
+    return "";
+  }
+  return clean;
+}
+
 function showOrderDetailsModal(orderId) {
   const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
   if (!order) return;
@@ -415,6 +425,7 @@ function showOrderDetailsModal(orderId) {
   if (!modal || !titleEl || !bodyEl) return;
   const createdMs = Number(order.timestamp || Date.now());
   const remainingHrs = Math.max(0, Math.ceil((TWENTY_FOUR_HOURS_MS - (Date.now() - createdMs)) / (1000 * 60 * 60)));
+  const cleanReply = sanitizeDisplayedReply(order.supplierReply);
 
   titleEl.innerText = "تفاصيل الطلب";
   bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
@@ -425,7 +436,7 @@ function showOrderDetailsModal(orderId) {
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
     <p><strong>الحالة:</strong> ${order.status}</p>
     ${order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : ""}
-    ${order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""}
+    ${cleanReply ? `<p><strong>رد المورد:</strong> ${cleanReply}</p>` : ""}
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
@@ -528,7 +539,7 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، البانر، التسعير، ومزامنة حالة الطلب ورد المورد) ---
+// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، البانر، التسعير، ومزامنة حالة الطلب) ---
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -1205,143 +1216,4 @@ function toggleSidebar(force) {
       }
     };
   }
-})();
-
-(function enhanceOrderStatusAndSupplierReply() {
-  if (typeof window.showOrderDetailsModal !== "function" || window.__mkEnhancedDetails) return;
-  const origShowDetails = window.showOrderDetailsModal;
-  window.__mkEnhancedDetails = true;
-
-  function isInvalidRouteErrorText(text) {
-    const t = String(text || "").toLowerCase();
-    return t.includes("could not be found") || t.includes("the route") || t.includes("not found");
-  }
-
-  function extractSupplierReplyText(data) {
-    if (!data || typeof data !== "object") return "";
-    const candidate = String(
-      data.reply ||
-      data.note ||
-      data.message ||
-      data.code ||
-      data.pin ||
-      data.serial ||
-      data.data?.reply ||
-      data.data?.note ||
-      data.data?.message ||
-      data.data?.code ||
-      ""
-    ).trim();
-    if (!candidate || isInvalidRouteErrorText(candidate)) return "";
-    return candidate;
-  }
-
-  function mapSupplierStatus(rawVal, fallbackStatus) {
-    const s = String(rawVal || "").toLowerCase().trim();
-    if (!s || isInvalidRouteErrorText(s)) return fallbackStatus;
-    if (
-      s.includes("accept") ||
-      s.includes("complet") ||
-      s.includes("approved") ||
-      s.includes("success") ||
-      s.includes("مقبول") ||
-      s.includes("مكتمل")
-    ) {
-      return "مقبول ✓";
-    }
-    if (
-      s.includes("cancel") ||
-      s.includes("reject") ||
-      s.includes("refund") ||
-      s.includes("ملغي") ||
-      s.includes("مرفوض")
-    ) {
-      return "ملغي ✕";
-    }
-    return fallbackStatus;
-  }
-
-  window.showOrderDetailsModal = async function (orderId) {
-    origShowDetails.apply(this, arguments);
-
-    const bodyEl = document.getElementById("feature-modal-body");
-    const orders = cleanupExpiredOrders24h();
-    const order = orders.find(o => String(o.id) === String(orderId));
-    if (!order || !bodyEl) return;
-
-    if (order.supplierReply && isInvalidRouteErrorText(order.supplierReply)) {
-      delete order.supplierReply;
-    }
-
-    const supId = String(order.supplierOrderId || "").trim();
-    if (!supId || supId.startsWith("ord_")) return;
-
-    const allProducts = safeGetDB("products", []) || [];
-    const matchedProd = allProducts.find(p => p && p.name === order.packageName) || null;
-    const supCfg = getActiveSupplierConfig(matchedProd);
-    if (!supCfg || !supCfg.checkUrl || !supCfg.token) return;
-
-    const candidates = supCfg.type === "smm_panel"
-      ? [`${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supId)}`]
-      : [
-          `${supCfg.baseUrl}/client/api/order/${encodeURIComponent(supId)}`,
-          `${supCfg.checkUrl}?order_id=${encodeURIComponent(supId)}`
-        ];
-
-    for (const checkUrl of candidates) {
-      try {
-        const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(checkUrl)}&token=${encodeURIComponent(supCfg.token)}`);
-        const rawText = await res.text();
-        if (!rawText || isInvalidRouteErrorText(rawText)) continue;
-
-        let data = null;
-        try { data = JSON.parse(rawText); } catch (e) {}
-        if (!data || typeof data !== "object") continue;
-
-        const rawMsg = String(data.message || data.error || "").trim();
-        if (rawMsg && isInvalidRouteErrorText(rawMsg)) continue;
-
-        const nextStatus = mapSupplierStatus(
-          data.status || data.order_status || data.state || data.data?.status,
-          order.status
-        );
-        const responseTime = String(
-          data.response_time || data.duration || data.elapsed || data.data?.response_time || ""
-        ).trim();
-        const supplierReply = extractSupplierReplyText(data);
-
-        let changed = false;
-        if (nextStatus !== order.status) {
-          order.status = nextStatus;
-          changed = true;
-        }
-        if (responseTime && responseTime !== order.responseTime) {
-          order.responseTime = responseTime;
-          changed = true;
-        }
-        if (supplierReply && supplierReply !== order.supplierReply) {
-          order.supplierReply = supplierReply;
-          changed = true;
-        }
-
-        if (changed) {
-          const updatedList = cleanupExpiredOrders24h().map(item =>
-            String(item.id) === String(order.id) ? { ...item, ...order } : item
-          );
-          safeSetDB("orders", updatedList);
-        }
-        break;
-      } catch (e) {}
-    }
-
-    const extraLines = [
-      order.responseTime ? `<p><strong>مدة الاستجابة:</strong> ${order.responseTime}</p>` : "",
-      order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""
-    ].join("");
-
-    bodyEl.innerHTML = bodyEl.innerHTML.replace(
-      /<p><strong>الحالة:<\/strong>.*?<\/p>/i,
-      `<p><strong>الحالة:</strong> <span style="color:${order.status.includes("مقبول") ? "#10b981" : "#38bdf8"};">${order.status}</span></p>${extraLines}`
-    );
-  };
 })();
