@@ -578,7 +578,7 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير) ---
+// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات) ---
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -1283,4 +1283,87 @@ function toggleSidebar(force) {
     };
   }
 })();
-<link rel="stylesheet" href="style.css?v=2041">
+
+function updateNotificationsBadgeUI() {
+  const users = safeGetDB("users", []);
+  const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
+  const allNotifs = safeGetDB("user_notifications", []);
+  const unreadCount = (currentUser && Array.isArray(allNotifs))
+    ? allNotifs.filter(n => isNotificationForUser(n, currentUser) && !n.read).length
+    : 0;
+
+  const notifButtons = document.querySelectorAll('.bottom-tab-btn[onclick*="notifications"]');
+  notifButtons.forEach(btn => {
+    let badge = btn.querySelector(".notif-badge-dot");
+    if (unreadCount > 0) {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "notif-badge-dot";
+        btn.appendChild(badge);
+      }
+      badge.innerText = unreadCount > 99 ? "99+" : String(unreadCount);
+    } else if (badge) {
+      badge.remove();
+    }
+  });
+}
+
+async function syncNotificationsAndBadgeFromWorker() {
+  const users = safeGetDB("users", []);
+  const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
+  if (!currentUser) {
+    updateNotificationsBadgeUI();
+    return;
+  }
+
+  let localNotifs = safeGetDB("user_notifications", []);
+  if (!Array.isArray(localNotifs)) localNotifs = [];
+
+  try {
+    const res = await fetch(`${SUPPLIER_WORKER_URL}/?action=notifications&_t=${Date.now()}`, {
+      method: "GET",
+      cache: "no-store"
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const remoteList = Array.isArray(data?.notifications)
+        ? data.notifications
+        : (Array.isArray(data?.user_notifications) ? data.user_notifications : []);
+      if (remoteList.length) {
+        const readMap = new Map();
+        localNotifs.forEach(item => {
+          if (item && item.id) readMap.set(String(item.id), Boolean(item.read));
+        });
+
+        const mergedMap = new Map();
+        [...localNotifs, ...remoteList].forEach(item => {
+          if (item && typeof item === "object") {
+            const key = String(item.id || `${item.userName || ""}_${item.date || ""}_${item.title || ""}`);
+            const prevRead = readMap.has(String(item.id)) ? readMap.get(String(item.id)) : Boolean(item.read);
+            mergedMap.set(key, { ...(mergedMap.get(key) || {}), ...item, read: prevRead });
+          }
+        });
+        safeSetDB("user_notifications", Array.from(mergedMap.values()));
+      }
+    }
+  } catch (e) {}
+
+  updateNotificationsBadgeUI();
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  setTimeout(syncNotificationsAndBadgeFromWorker, 600);
+  setInterval(syncNotificationsAndBadgeFromWorker, 20000);
+});
+
+if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapped) {
+  const origOpenFeature = window.openFeatureModal;
+  window.__mkNotifBadgeWrapped = true;
+  window.openFeatureModal = async function (type) {
+    const res = await origOpenFeature.apply(this, arguments);
+    if (type === "notifications") {
+      setTimeout(updateNotificationsBadgeUI, 100);
+    }
+    return res;
+  };
+}
