@@ -623,7 +623,7 @@ function importSupplierServiceToStore(index) {
   renderAdminProductsTable();
   alert(`✅ تم إضافة "${srv.name}" إلى القسم بنجاح.`);
 }
-// --- admin.js (الجزء 2/2: المستخدمون، البيانات/الرصيد، زر الحذف، طلبات الإيداع، طرق الإيداع، الإعدادات، والمزامنة) ---
+// --- admin.js (الجزء 2/2: المستخدمون، البيانات/الرصيد، زر الحذف، طلبات الإيداع والإشعارات، طرق الإيداع، الإعدادات، والمزامنة) ---
 
 async function syncUserBalanceToWorker(identifier, balanceUSD) {
   if (!identifier) return;
@@ -650,6 +650,34 @@ async function syncUserBanToWorker(identifier, banned) {
         type: "ban_user",
         identifier,
         banned: Boolean(banned)
+      })
+    });
+  } catch (e) {}
+}
+
+async function sendNotificationToUserStore(targetObj, title, message) {
+  const notifItem = {
+    id: "notif_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+    userName: targetObj?.userName || "",
+    userEmail: targetObj?.userEmail || "",
+    title,
+    message,
+    date: new Date().toLocaleString("ar-SY"),
+    read: false,
+    targetAll: false
+  };
+
+  const allNotifs = getDB("user_notifications", []) || [];
+  allNotifs.unshift(notifItem);
+  setDB("user_notifications", allNotifs);
+
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "add_notification",
+        notification: notifItem
       })
     });
   } catch (e) {}
@@ -1173,10 +1201,16 @@ async function approveDepositRequest(reqId) {
     }
   }
 
+  await sendNotificationToUserStore(
+    target,
+    "تم قبول طلب الإيداع ✅",
+    `تمت الموافقة على إيداعك بقيمة $${addAmt.toFixed(2)} عبر ${target.methodName || "الوسيلة المختارة"}${nextBal !== null ? ` — رصيدك الحالي: $${nextBal.toFixed(3)}` : ""}.`
+  );
+
   await syncDepositStatusToWorker(target, "مقبول ✓", nextBal);
   renderDepositRequests();
   renderAdminStats();
-  alert("✅ تم قبول طلب الإيداع وإضافة الرصيد.");
+  alert("✅ تم قبول طلب الإيداع وإضافة الرصيد وإرسال الإشعار.");
 }
 
 async function rejectDepositRequest(reqId) {
@@ -1186,6 +1220,13 @@ async function rejectDepositRequest(reqId) {
 
   target.status = "ملغي ✕";
   setDB("deposit_requests", reqs);
+
+  const amt = Number(target.amountUSD !== undefined ? target.amountUSD : (target.amount || 0));
+  await sendNotificationToUserStore(
+    target,
+    "تم إلغاء طلب الإيداع ✕",
+    `تم إلغاء طلب الإيداع بقيمة $${amt.toFixed(2)} عبر ${target.methodName || "الوسيلة المختارة"}.`
+  );
 
   await syncDepositStatusToWorker(target, "ملغي ✕", null);
   renderDepositRequests();
