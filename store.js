@@ -1367,3 +1367,56 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
     return res;
   };
 }
+(function initSplashScreenController() {
+  let splashDismissed = false;
+
+  function syncSplashLogo() {
+    const splashImg = document.getElementById("mk-splash-logo");
+    const siteLogo = document.getElementById("site-logo");
+    const s = (typeof safeGetDB === "function") ? (safeGetDB("site_settings", {}) || {}) : {};
+    if (splashImg) {
+      if (s.splashImage && String(s.splashImage).trim()) {
+        splashImg.src = String(s.splashImage).trim();
+      } else if (siteLogo && siteLogo.src) {
+        splashImg.src = siteLogo.src;
+      }
+    }
+    const titleEl = document.querySelector("#mk-splash-screen .mk-splash-title");
+    const siteTitle = document.getElementById("site-title");
+    if (titleEl && siteTitle && siteTitle.innerText.trim()) {
+      titleEl.innerText = siteTitle.innerText.trim();
+    }
+  }
+
+  function hideSplashScreen() {
+    if (splashDismissed) return;
+    splashDismissed = true;
+    const splash = document.getElementById("mk-splash-screen");
+    if (!splash) return;
+    splash.style.opacity = "0";
+    splash.style.visibility = "hidden";
+    splash.style.pointerEvents = "none";
+    setTimeout(() => {
+      if (splash && splash.parentNode) {
+        splash.remove();
+      }
+    }, 250);
+  }
+
+  syncSplashLogo();
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      syncSplashLogo();
+      setTimeout(hideSplashScreen, 700);
+    });
+  } else {
+    setTimeout(hideSplashScreen, 700);
+  }
+
+  window.addEventListener("load", () => {
+    syncSplashLogo();
+    setTimeout(hideSplashScreen, 350);
+  });
+
+  setTimeout(hideSplashScreen, 1500);
+})();
