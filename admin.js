@@ -1356,6 +1356,7 @@ function loadSiteSettingsForm() {
   if (document.getElementById("setting-whatsapp-channel")) document.getElementById("setting-whatsapp-channel").value = s.whatsappChannel || getDB("whatsapp_channel_link", "") || "";
   if (document.getElementById("setting-site-logo")) document.getElementById("setting-site-logo").value = s.logo || "";
   if (document.getElementById("setting-site-banner")) document.getElementById("setting-site-banner").value = Array.isArray(s.banners) ? s.banners.join("\n") : "";
+  if (document.getElementById("setting-splash-image")) document.getElementById("setting-splash-image").value = s.splashImage || "";
   if (document.getElementById("setting-og-image")) document.getElementById("setting-og-image").value = localStorage.getItem("og_image_setting") || "";
   if (document.getElementById("setting-og-desc")) document.getElementById("setting-og-desc").value = localStorage.getItem("og_desc_setting") || "";
 }
@@ -1367,12 +1368,13 @@ function handleSiteSettingsUpdate(e) {
   const whatsappChannel = (document.getElementById("setting-whatsapp-channel")?.value || "").trim();
   const logo = (document.getElementById("setting-site-logo")?.value || "").trim();
   const banners = (document.getElementById("setting-site-banner")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
+  const splashImage = (document.getElementById("setting-splash-image")?.value || "").trim();
   const ogImage = (document.getElementById("setting-og-image")?.value || "").trim();
   const ogDesc = (document.getElementById("setting-og-desc")?.value || "").trim();
 
   setDB("admin_whatsapp", whatsapp);
   setDB("whatsapp_channel_link", whatsappChannel);
-  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners });
+  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners, splashImage });
 
   if (ogImage) localStorage.setItem("og_image_setting", ogImage);
   if (ogDesc) localStorage.setItem("og_desc_setting", ogDesc);
