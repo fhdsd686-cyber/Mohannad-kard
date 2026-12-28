@@ -424,6 +424,7 @@ function showOrderDetailsModal(orderId) {
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
     <p><strong>الحالة:</strong> ${order.status}</p>
+    ${order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""}
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
@@ -758,6 +759,30 @@ function onPackageSelectChange() {
   if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
 
+function extractValidSupplierReply(result) {
+  if (!result || typeof result !== "object") return "";
+  const candidate = String(
+    result.reply ||
+    result.note ||
+    result.message ||
+    result.msg ||
+    result.code ||
+    result.pin ||
+    result.serial ||
+    result.data?.reply ||
+    result.data?.note ||
+    result.data?.message ||
+    result.data?.code ||
+    ""
+  ).trim();
+  if (!candidate) return "";
+  const lower = candidate.toLowerCase();
+  if (lower.includes("could not be found") || lower.includes("the route") || lower.includes("not found")) {
+    return "";
+  }
+  return candidate;
+}
+
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
   const users = safeGetDB("users", []);
@@ -798,6 +823,7 @@ async function handleServiceOrder(e, catId, catName) {
   const uuid = generateUUIDv4();
   let supOrderId = uuid;
   let orderStatus = "تم الإرسال ✓";
+  let supplierReply = "";
   const apiQty = tierEl ? Number((tierVal * orderQty).toFixed(2)) : orderQty;
 
   if (supId && supCfg.token) {
@@ -817,6 +843,7 @@ async function handleServiceOrder(e, catId, catName) {
         supOrderId = result.data?.order_id || result.order_id || result.order || result.id || uuid;
         orderStatus = "تم الإرسال للمورد ✓";
       }
+      supplierReply = extractValidSupplierReply(result);
     } catch (err) {}
   }
 
@@ -844,6 +871,7 @@ async function handleServiceOrder(e, catId, catName) {
     userName: users[0].name,
     userEmail: users[0].email || "",
     supplierOrderId: supOrderId,
+    supplierReply,
     categoryName: catName,
     packageName: product.name,
     tier: tierEl ? tierEl.value : "",
