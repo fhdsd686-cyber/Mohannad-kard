@@ -578,7 +578,7 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات) ---
+// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -1367,6 +1367,7 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
     return res;
   };
 }
+
 (function initSplashScreenController() {
   let splashDismissed = false;
 
@@ -1400,23 +1401,23 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
       if (splash && splash.parentNode) {
         splash.remove();
       }
-    }, 250);
+    }, 300);
   }
 
   syncSplashLogo();
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => {
       syncSplashLogo();
-      setTimeout(hideSplashScreen, 700);
+      setTimeout(hideSplashScreen, 2500);
     });
   } else {
-    setTimeout(hideSplashScreen, 700);
+    setTimeout(hideSplashScreen, 2500);
   }
 
   window.addEventListener("load", () => {
     syncSplashLogo();
-    setTimeout(hideSplashScreen, 350);
+    setTimeout(hideSplashScreen, 2000);
   });
 
-  setTimeout(hideSplashScreen, 1500);
+  setTimeout(hideSplashScreen, 3500);
 })();
