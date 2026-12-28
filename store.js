@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، والتسعير من المورد) ---
+// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، الإشعارات، والتسعير من المورد) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -424,6 +424,7 @@ function showOrderDetailsModal(orderId) {
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
     <p><strong>الحالة:</strong> ${order.status}</p>
+    ${order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""}
     <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
@@ -435,7 +436,7 @@ function showOrderDetailsModal(orderId) {
   modal.style.setProperty("z-index", "999999", "important");
 }
 
-function openFeatureModal(type) {
+async function openFeatureModal(type) {
   toggleSidebar(false);
   const users = safeGetDB("users", []);
   const currentUser = (Array.isArray(users) && users.length > 0 && users[0].name !== "زائر") ? users[0] : null;
@@ -465,11 +466,62 @@ function openFeatureModal(type) {
     `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
   } else if (type === "notifications") {
     titleEl.innerText = "الإشعارات";
-    const allNotifs = safeGetDB("user_notifications", []);
+    bodyEl.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:12px;">⏳ جاري تحميل الإشعارات...</div>`;
+    modal.classList.remove("hidden");
+    modal.style.setProperty("display", "flex", "important");
+    modal.style.setProperty("visibility", "visible", "important");
+    modal.style.setProperty("opacity", "1", "important");
+    modal.style.setProperty("pointer-events", "auto", "important");
+    modal.style.setProperty("z-index", "999999", "important");
+
+    let allNotifs = safeGetDB("user_notifications", []);
+    if (!Array.isArray(allNotifs)) allNotifs = [];
+
+    try {
+      const res = await fetch(`${SUPPLIER_WORKER_URL}/?action=notifications&_t=${Date.now()}`, {
+        method: "GET",
+        cache: "no-store"
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const remoteList = Array.isArray(data?.notifications)
+          ? data.notifications
+          : (Array.isArray(data?.user_notifications) ? data.user_notifications : []);
+        if (remoteList.length) {
+          const map = new Map();
+          [...allNotifs, ...remoteList].forEach(item => {
+            if (item && typeof item === "object") {
+              const key = String(item.id || `${item.userName || ""}_${item.date || ""}_${item.title || ""}`);
+              map.set(key, { ...(map.get(key) || {}), ...item });
+            }
+          });
+          allNotifs = Array.from(map.values());
+          safeSetDB("user_notifications", allNotifs);
+        }
+      }
+    } catch (e) {}
+
     const myNotifs = currentUser ? allNotifs.filter(n => isNotificationForUser(n, currentUser)) : [];
+
+    let updated = false;
+    allNotifs.forEach(n => {
+      if (isNotificationForUser(n, currentUser) && !n.read) {
+        n.read = true;
+        updated = true;
+      }
+    });
+    if (updated) safeSetDB("user_notifications", allNotifs);
+
     bodyEl.innerHTML = myNotifs.length
-      ? myNotifs.map(n => `<div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;"><strong style="color:#38bdf8;">${n.title}</strong><p style="font-size:0.82rem;margin-top:4px;">${n.message}</p></div>`).join("")
-      : `<div style="background:#0f172a;padding:12px;border-radius:12px;font-size:0.84rem;color:#94a3b8;text-align:center;">أهلاً بك في Mohannad kard</div>`;
+      ? myNotifs.map(n => `
+          <div style="background:#0f172a;border:1px solid rgba(56,189,248,0.25);padding:12px;border-radius:12px;margin-bottom:8px;">
+            <strong style="color:#10b981;font-size:0.9rem;">${n.title}</strong>
+            <p style="font-size:0.82rem;margin-top:4px;color:#e2e8f0;line-height:1.5;">${n.message}</p>
+            ${n.date ? `<div style="font-size:0.7rem;color:#94a3b8;margin-top:6px;">${n.date}</div>` : ""}
+          </div>
+        `).join("")
+      : `<div style="background:#0f172a;padding:12px;border-radius:12px;font-size:0.84rem;color:#94a3b8;text-align:center;">لا توجد إشعارات حالياً.</div>`;
+    return;
   } else {
     titleEl.innerText = "معلومات الحساب";
     bodyEl.innerHTML = `<div style="background:#0f172a;padding:14px;border-radius:12px;text-align:center;">
@@ -758,6 +810,30 @@ function onPackageSelectChange() {
   if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
 
+function extractValidSupplierReply(result) {
+  if (!result || typeof result !== "object") return "";
+  const candidate = String(
+    result.reply ||
+    result.note ||
+    result.message ||
+    result.msg ||
+    result.code ||
+    result.pin ||
+    result.serial ||
+    result.data?.reply ||
+    result.data?.note ||
+    result.data?.message ||
+    result.data?.code ||
+    ""
+  ).trim();
+  if (!candidate) return "";
+  const lower = candidate.toLowerCase();
+  if (lower.includes("could not be found") || lower.includes("the route") || lower.includes("not found")) {
+    return "";
+  }
+  return candidate;
+}
+
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
   const users = safeGetDB("users", []);
@@ -798,6 +874,7 @@ async function handleServiceOrder(e, catId, catName) {
   const uuid = generateUUIDv4();
   let supOrderId = uuid;
   let orderStatus = "تم الإرسال ✓";
+  let supplierReply = "";
   const apiQty = tierEl ? Number((tierVal * orderQty).toFixed(2)) : orderQty;
 
   if (supId && supCfg.token) {
@@ -817,6 +894,7 @@ async function handleServiceOrder(e, catId, catName) {
         supOrderId = result.data?.order_id || result.order_id || result.order || result.id || uuid;
         orderStatus = "تم الإرسال للمورد ✓";
       }
+      supplierReply = extractValidSupplierReply(result);
     } catch (err) {}
   }
 
@@ -844,6 +922,7 @@ async function handleServiceOrder(e, catId, catName) {
     userName: users[0].name,
     userEmail: users[0].email || "",
     supplierOrderId: supOrderId,
+    supplierReply,
     categoryName: catName,
     packageName: product.name,
     tier: tierEl ? tierEl.value : "",
