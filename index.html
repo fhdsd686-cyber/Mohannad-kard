@@ -27,9 +27,18 @@
   </script>
 
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=2040">
+  <link rel="stylesheet" href="style.css?v=2043">
 </head>
 <body class="dark-drawer">
+  <!-- شاشة بداية الدخول (Splash Screen) -->
+  <div id="mk-splash-screen" class="mk-splash-overlay" aria-hidden="true">
+    <div class="mk-splash-ring-wrap">
+      <div class="mk-splash-spinner"></div>
+      <img id="mk-splash-logo" src="https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=200&q=80" alt="Mohannad kard">
+    </div>
+    <div class="mk-splash-title">Mohannad kard</div>
+  </div>
+
   <!-- الهيدر العلوي -->
   <header class="main-header">
     <div class="header-right">
@@ -474,6 +483,10 @@
               <textarea id="setting-site-banner" rows="3" dir="ltr"></textarea>
             </div>
             <div class="form-group">
+              <label>رابط صورة شاشة الدخول (Splash Screen):</label>
+              <input type="url" id="setting-splash-image" placeholder="https://..." dir="ltr">
+            </div>
+            <div class="form-group">
               <label>رابط صورة المعاينة (OG Image):</label>
               <input type="url" id="setting-og-image" placeholder="https://..." dir="ltr">
             </div>
@@ -602,8 +615,8 @@
   <!-- ملفات المشروع المحدثة -->
   <script src="data.js?v=2040"></script>
   <script src="auth.js?v=2040"></script>
-  <script src="store.js?v=2043"></script>
-  <script src="admin.js?v=2041"></script>
+  <script src="store.js?v=2046"></script>
+  <script src="admin.js?v=2042"></script>
 
   <script>
     (function ensureCategoriesRenderedInNewSession() {
