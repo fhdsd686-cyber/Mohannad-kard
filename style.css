@@ -779,7 +779,6 @@ body {
   position: relative;
   margin: auto;
 }
-
 .deposit-methods-pills {
   display: flex;
   gap: 8px;
@@ -1124,6 +1123,7 @@ body.light-mode .cat-app-label,
 body.light-mode .site-title-text {
   color: #0f172a !important;
 }
+
 /* شارة عدد الإشعارات غير المقروءة */
 .bottom-tab-btn {
   position: relative;
@@ -1148,3 +1148,4 @@ body.light-mode .site-title-text {
   box-shadow: 0 2px 6px rgba(239, 68, 68, 0.5);
   pointer-events: none;
 }
+ 
