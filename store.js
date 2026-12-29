@@ -578,7 +578,159 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
+// --- store.js (الجزء 2/2: الإيداع، شام كاش اوتوماتيك، الأقسام، الطلبات، المزامنة، البانر المتحرك، التسعير، الإشعارات، وشاشة الدخول) ---
+
+function getShamCashAutoAccount() {
+  const s = safeGetDB("site_settings", {}) || {};
+  const saved = String(s.shamcashAutoLink || "").trim();
+  if (saved) return saved;
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const methods = safeGetDB("depositMethods", fallback);
+  const sham = (Array.isArray(methods) ? methods : []).find(
+    m => m && (String(m.id || "").includes("sham") || String(m.name || "").includes("شام"))
+  );
+  return sham?.account || "b7a6624b69166fb60e741400cee2b8bd";
+}
+
+function copyShamCashAutoAccount() {
+  const acc = getShamCashAutoAccount();
+  if (!acc) return;
+  navigator.clipboard.writeText(acc).then(() => alert("✅ تم نسخ حساب شام كاش اوتوماتيك."));
+}
+
+function updateShamCashAutoPreview() {
+  const val = parseFloat(document.getElementById("shamcash-auto-amount")?.value) || 0;
+  const rate = getActiveExchangeRate();
+  const el = document.getElementById("shamcash-auto-preview");
+  if (!el) return;
+  const amountUSD = currentDepositCurrency === "USD" ? val : (val / rate);
+  const amountSYP = currentDepositCurrency === "SYP" ? val : (val * rate);
+  el.innerText = `${amountUSD.toFixed(2)} $ / ${amountSYP.toFixed(2)} ل.س`;
+}
+
+async function handleShamCashAutoDeposit() {
+  const users = safeGetDB("users", []);
+  const currentUser = users[0] || {};
+  if (!currentUser.name || currentUser.name === "زائر") {
+    if (typeof openAuthModal === "function") openAuthModal();
+    return;
+  }
+  if (isSessionUserBanned(currentUser)) {
+    alert(STORE_BAN_MESSAGE);
+    return;
+  }
+
+  const rawAmount = parseFloat(document.getElementById("shamcash-auto-amount")?.value) || 0;
+  const txId = (document.getElementById("shamcash-auto-tx-input")?.value || "").trim();
+
+  if (rawAmount <= 0) {
+    alert("⚠️ يرجى إدخال المبلغ المحول بشكل صحيح.");
+    return;
+  }
+  if (!txId) {
+    alert("⚠️ يرجى إدخال رقم العملية من تطبيق شام كاش.");
+    return;
+  }
+
+  const usedTx = safeGetDB("used_shamcash_tx_local", []);
+  const safeUsed = Array.isArray(usedTx) ? usedTx : [];
+  const txLower = txId.toLowerCase();
+  if (safeUsed.includes(txLower)) {
+    alert("⚠️ رقم العملية هذا مستخدم مسبقاً.");
+    return;
+  }
+
+  const btn = document.getElementById("btn-shamcash-auto-submit");
+  if (btn) { btn.disabled = true; btn.innerText = "⏳ جاري الشحن..."; }
+
+  const rate = getActiveExchangeRate();
+  const amountUSD = currentDepositCurrency === "USD" ? rawAmount : Number((rawAmount / rate).toFixed(3));
+  const amountSYP = currentDepositCurrency === "SYP" ? rawAmount : Number((rawAmount * rate).toFixed(2));
+
+  safeUsed.unshift(txLower);
+  safeSetDB("used_shamcash_tx_local", safeUsed.slice(0, 500));
+
+  const currentBal = Number(users[0].balanceUSD ?? users[0].balance ?? 0) || 0;
+  const nextBal = Number((currentBal + amountUSD).toFixed(3));
+  users[0].balanceUSD = nextBal;
+  users[0].balance = nextBal;
+  safeSetDB("users", users);
+
+  const regObj = safeGetDB("cloud_users_registry", {}) || {};
+  const regKey = String(currentUser.email || currentUser.name || "").toLowerCase().trim();
+  if (regKey && regObj[regKey]) {
+    regObj[regKey].balanceUSD = nextBal;
+    regObj[regKey].balance = nextBal;
+    safeSetDB("cloud_users_registry", regObj);
+  }
+
+  const autoReqItem = {
+    id: "dep_auto_" + Date.now(),
+    userName: currentUser.fullname || currentUser.name || "مستخدم",
+    userEmail: currentUser.email || "",
+    methodName: "شام كاش اوتوماتيك",
+    amountUSD,
+    amount: amountUSD,
+    amountSYP,
+    sender: `عملية رقم: ${txId}`,
+    note: `إيداع مباشر عبر شام كاش اوتوماتيك (#${txId})`,
+    date: new Date().toLocaleString("ar-SY"),
+    status: "مقبول تلقائي ✓"
+  };
+
+  const reqs = safeGetDB("deposit_requests", []);
+  reqs.unshift(autoReqItem);
+  safeSetDB("deposit_requests", reqs);
+
+  const notifs = safeGetDB("user_notifications", []);
+  notifs.unshift({
+    id: "notif_auto_" + Date.now(),
+    userName: currentUser.name || "",
+    userEmail: currentUser.email || "",
+    title: "تم شحن الرصيد تلقائياً ✅",
+    message: `تم شحن $${amountUSD.toFixed(2)} عبر شام كاش اوتوماتيك (عملية #${txId}) — رصيدك الجديد: $${nextBal.toFixed(3)}.`,
+    date: new Date().toLocaleString("ar-SY"),
+    read: false,
+    targetAll: false
+  });
+  safeSetDB("user_notifications", notifs);
+
+  try {
+    await fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "auto_shamcash_deposit",
+        txId,
+        request: autoReqItem,
+        identifier: currentUser.email || currentUser.name,
+        balanceUSD: nextBal
+      })
+    });
+  } catch (err) {}
+
+  if (btn) { btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-bolt"></i> شحن تلقائي الآن`; }
+  if (document.getElementById("shamcash-auto-amount")) document.getElementById("shamcash-auto-amount").value = "";
+  if (document.getElementById("shamcash-auto-tx-input")) document.getElementById("shamcash-auto-tx-input").value = "";
+  updateShamCashAutoPreview();
+
+  if (typeof updateUserUI === "function") updateUserUI();
+  if (typeof updateNotificationsBadgeUI === "function") updateNotificationsBadgeUI();
+  closeDepositModal();
+
+  const adminWa = getAdminWhatsAppNumber();
+  const msgText =
+    `💰 إيداع تلقائي ناجح\n\n` +
+    `👤 المستخدم: ${currentUser.fullname || currentUser.name}\n` +
+    `💳 طريقة الدفع: شام كاش\n` +
+    `💵 المبلغ بالعملة: ${amountSYP} ل.س\n` +
+    `💰 المبلغ بالدولار: ${amountUSD.toFixed(2)} $\n` +
+    `💵 الرصيد الجديد: $${nextBal}`;
+
+  if (confirm(`✅ تم شحن رصيدك تلقائياً بنجاح!\nرصيدك الجديد: $${nextBal}\nاضغط موافق لإرسال الإشعار لرقم الإدارة:`)) {
+    window.open(`https://wa.me/${adminWa}?text=${encodeURIComponent(msgText)}`, "_blank");
+  }
+}
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -597,6 +749,11 @@ function openDepositModal() {
     if (document.getElementById("deposit-display-account")) document.getElementById("deposit-display-account").innerText = activeDepositMethod.account;
     if (document.getElementById("deposit-active-qr")) document.getElementById("deposit-active-qr").src = activeDepositMethod.qrImage || `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(activeDepositMethod.account)}`;
   }
+
+  const autoAccEl = document.getElementById("shamcash-auto-account-display");
+  if (autoAccEl) autoAccEl.innerText = getShamCashAutoAccount();
+  updateShamCashAutoPreview();
+
   document.getElementById("deposit-modal")?.classList.remove("hidden");
 }
 
@@ -608,7 +765,13 @@ function selectDepositMethod(id) {
 
 function closeDepositModal() { document.getElementById("deposit-modal")?.classList.add("hidden"); }
 function copyDepositNumber() { if (activeDepositMethod) navigator.clipboard.writeText(activeDepositMethod.account).then(() => alert("تم النسخ")); }
-function setDepositCurrency(c) { currentDepositCurrency = c; document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD"); document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP"); calculateDepositConversion(); }
+function setDepositCurrency(c) {
+  currentDepositCurrency = c;
+  document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD");
+  document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP");
+  calculateDepositConversion();
+  updateShamCashAutoPreview();
+}
 function calculateDepositConversion() {
   const v = parseFloat(document.getElementById("deposit-input-val")?.value) || 0;
   const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
@@ -628,109 +791,11 @@ async function handleDepositSubmit(e) {
   if (isSessionUserBanned(currentUser)) { alert(STORE_BAN_MESSAGE); return; }
 
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
-  const sender = (document.getElementById("deposit-sender-info")?.value || "").trim();
+  const sender = document.getElementById("deposit-sender-info").value.trim();
   const note = (document.getElementById("deposit-note")?.value || "").trim();
-  const txId = (document.getElementById("deposit-tx-id")?.value || "").trim();
   const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
-  const amountSYP = currentDepositCurrency === "SYP" ? v : Number((v * rate).toFixed(2));
   const methodName = activeDepositMethod?.name || "شام كاش";
-  const isShamCash = methodName.includes("شام") || String(activeDepositMethod?.id || "").includes("sham");
-
-  if (isShamCash && txId) {
-    if (v <= 0) {
-      alert("⚠️ يرجى إدخال مبلغ صحيح.");
-      return;
-    }
-
-    const usedTx = safeGetDB("used_shamcash_tx_local", []);
-    const safeUsed = Array.isArray(usedTx) ? usedTx : [];
-    const txLower = txId.toLowerCase();
-    if (safeUsed.includes(txLower)) {
-      alert("⚠️ رقم العملية هذا مستخدم مسبقاً.");
-      return;
-    }
-
-    safeUsed.unshift(txLower);
-    safeSetDB("used_shamcash_tx_local", safeUsed.slice(0, 500));
-
-    const currentBal = Number(users[0].balanceUSD ?? users[0].balance ?? 0) || 0;
-    const nextBal = Number((currentBal + amountUSD).toFixed(3));
-    users[0].balanceUSD = nextBal;
-    users[0].balance = nextBal;
-    safeSetDB("users", users);
-
-    const regObj = safeGetDB("cloud_users_registry", {}) || {};
-    const regKey = String(currentUser.email || currentUser.name || "").toLowerCase().trim();
-    if (regKey && regObj[regKey]) {
-      regObj[regKey].balanceUSD = nextBal;
-      regObj[regKey].balance = nextBal;
-      safeSetDB("cloud_users_registry", regObj);
-    }
-
-    const autoReqItem = {
-      id: "dep_auto_" + Date.now(),
-      userName: currentUser.fullname || currentUser.name || "مستخدم",
-      userEmail: currentUser.email || "",
-      methodName: "شام كاش (تلقائي)",
-      amountUSD,
-      amount: amountUSD,
-      amountSYP,
-      sender: sender || `عملية رقم: ${txId}`,
-      note: note || `رقم العملية: ${txId}`,
-      date: new Date().toLocaleString("ar-SY"),
-      status: "مقبول تلقائي ✓"
-    };
-
-    const reqs = safeGetDB("deposit_requests", []);
-    reqs.unshift(autoReqItem);
-    safeSetDB("deposit_requests", reqs);
-
-    const notifs = safeGetDB("user_notifications", []);
-    notifs.unshift({
-      id: "notif_auto_" + Date.now(),
-      userName: currentUser.name || "",
-      userEmail: currentUser.email || "",
-      title: "تم شحن الرصيد تلقائياً ✅",
-      message: `تم شحن $${amountUSD.toFixed(2)} عبر شام كاش (عملية #${txId}) — رصيدك الجديد: $${nextBal.toFixed(3)}.`,
-      date: new Date().toLocaleString("ar-SY"),
-      read: false,
-      targetAll: false
-    });
-    safeSetDB("user_notifications", notifs);
-
-    try {
-      await fetch(SUPPLIER_WORKER_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "auto_shamcash_deposit",
-          txId,
-          request: autoReqItem,
-          identifier: currentUser.email || currentUser.name,
-          balanceUSD: nextBal
-        })
-      });
-    } catch (err) {}
-
-    if (typeof updateUserUI === "function") updateUserUI();
-    if (typeof updateNotificationsBadgeUI === "function") updateNotificationsBadgeUI();
-    closeDepositModal();
-
-    const adminWa = getAdminWhatsAppNumber();
-    const msgText =
-      `💰 إيداع تلقائي ناجح\n\n` +
-      `👤 المستخدم: ${currentUser.fullname || currentUser.name}\n` +
-      `💳 طريقة الدفع: شام كاش\n` +
-      `💵 المبلغ بالعملة: ${amountSYP} ل.س\n` +
-      `💰 المبلغ بالدولار: ${amountUSD.toFixed(2)} $\n` +
-      `💵 الرصيد الجديد: $${nextBal}`;
-
-    if (confirm(`✅ تم شحن رصيدك تلقائياً بنجاح!\nرصيدك الجديد: $${nextBal}\nاضغط موافق لفتح رسالة الإشعار لرقم الإدارة:`)) {
-      window.open(`https://wa.me/${adminWa}?text=${encodeURIComponent(msgText)}`, "_blank");
-    }
-    return;
-  }
 
   const newDepositItem = {
     id: "dep_" + Date.now(),
