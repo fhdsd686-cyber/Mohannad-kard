@@ -296,6 +296,11 @@
         </div>
 
         <div class="deposit-input-group">
+          <label class="deposit-label">رقم العملية (للشحن المباشر عبر شام كاش):</label>
+          <input type="text" id="deposit-tx-id" class="deposit-field" placeholder="أدخل رقم العملية من تطبيق شام كاش" dir="ltr">
+        </div>
+
+        <div class="deposit-input-group">
           <label class="deposit-label">ملاحظة (اختياري):</label>
           <input type="text" id="deposit-note" class="deposit-field" placeholder="أي ملاحظة تود كتابتها...">
         </div>
@@ -487,6 +492,10 @@
               <input type="url" id="setting-splash-image" placeholder="https://..." dir="ltr">
             </div>
             <div class="form-group">
+              <label>رابط أو رقم حساب شام كاش (للإيداع المباشر):</label>
+              <input type="text" id="setting-shamcash-auto-link" placeholder="https://... أو رقم المحفظة" dir="ltr">
+            </div>
+            <div class="form-group">
               <label>رابط صورة المعاينة (OG Image):</label>
               <input type="url" id="setting-og-image" placeholder="https://..." dir="ltr">
             </div>
@@ -615,8 +624,8 @@
   <!-- ملفات المشروع المحدثة -->
   <script src="data.js?v=2040"></script>
   <script src="auth.js?v=2040"></script>
-  <script src="store.js?v=2047"></script>
-  <script src="admin.js?v=2042"></script>
+  <script src="store.js?v=2049"></script>
+  <script src="admin.js?v=2043"></script>
 
   <script>
     (function ensureCategoriesRenderedInNewSession() {
