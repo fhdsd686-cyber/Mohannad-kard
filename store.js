@@ -628,11 +628,109 @@ async function handleDepositSubmit(e) {
   if (isSessionUserBanned(currentUser)) { alert(STORE_BAN_MESSAGE); return; }
 
   const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
-  const sender = document.getElementById("deposit-sender-info").value.trim();
+  const sender = (document.getElementById("deposit-sender-info")?.value || "").trim();
   const note = (document.getElementById("deposit-note")?.value || "").trim();
+  const txId = (document.getElementById("deposit-tx-id")?.value || "").trim();
   const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
   const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
+  const amountSYP = currentDepositCurrency === "SYP" ? v : Number((v * rate).toFixed(2));
   const methodName = activeDepositMethod?.name || "شام كاش";
+  const isShamCash = methodName.includes("شام") || String(activeDepositMethod?.id || "").includes("sham");
+
+  if (isShamCash && txId) {
+    if (v <= 0) {
+      alert("⚠️ يرجى إدخال مبلغ صحيح.");
+      return;
+    }
+
+    const usedTx = safeGetDB("used_shamcash_tx_local", []);
+    const safeUsed = Array.isArray(usedTx) ? usedTx : [];
+    const txLower = txId.toLowerCase();
+    if (safeUsed.includes(txLower)) {
+      alert("⚠️ رقم العملية هذا مستخدم مسبقاً.");
+      return;
+    }
+
+    safeUsed.unshift(txLower);
+    safeSetDB("used_shamcash_tx_local", safeUsed.slice(0, 500));
+
+    const currentBal = Number(users[0].balanceUSD ?? users[0].balance ?? 0) || 0;
+    const nextBal = Number((currentBal + amountUSD).toFixed(3));
+    users[0].balanceUSD = nextBal;
+    users[0].balance = nextBal;
+    safeSetDB("users", users);
+
+    const regObj = safeGetDB("cloud_users_registry", {}) || {};
+    const regKey = String(currentUser.email || currentUser.name || "").toLowerCase().trim();
+    if (regKey && regObj[regKey]) {
+      regObj[regKey].balanceUSD = nextBal;
+      regObj[regKey].balance = nextBal;
+      safeSetDB("cloud_users_registry", regObj);
+    }
+
+    const autoReqItem = {
+      id: "dep_auto_" + Date.now(),
+      userName: currentUser.fullname || currentUser.name || "مستخدم",
+      userEmail: currentUser.email || "",
+      methodName: "شام كاش (تلقائي)",
+      amountUSD,
+      amount: amountUSD,
+      amountSYP,
+      sender: sender || `عملية رقم: ${txId}`,
+      note: note || `رقم العملية: ${txId}`,
+      date: new Date().toLocaleString("ar-SY"),
+      status: "مقبول تلقائي ✓"
+    };
+
+    const reqs = safeGetDB("deposit_requests", []);
+    reqs.unshift(autoReqItem);
+    safeSetDB("deposit_requests", reqs);
+
+    const notifs = safeGetDB("user_notifications", []);
+    notifs.unshift({
+      id: "notif_auto_" + Date.now(),
+      userName: currentUser.name || "",
+      userEmail: currentUser.email || "",
+      title: "تم شحن الرصيد تلقائياً ✅",
+      message: `تم شحن $${amountUSD.toFixed(2)} عبر شام كاش (عملية #${txId}) — رصيدك الجديد: $${nextBal.toFixed(3)}.`,
+      date: new Date().toLocaleString("ar-SY"),
+      read: false,
+      targetAll: false
+    });
+    safeSetDB("user_notifications", notifs);
+
+    try {
+      await fetch(SUPPLIER_WORKER_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "auto_shamcash_deposit",
+          txId,
+          request: autoReqItem,
+          identifier: currentUser.email || currentUser.name,
+          balanceUSD: nextBal
+        })
+      });
+    } catch (err) {}
+
+    if (typeof updateUserUI === "function") updateUserUI();
+    if (typeof updateNotificationsBadgeUI === "function") updateNotificationsBadgeUI();
+    closeDepositModal();
+
+    const adminWa = getAdminWhatsAppNumber();
+    const msgText =
+      `💰 إيداع تلقائي ناجح\n\n` +
+      `👤 المستخدم: ${currentUser.fullname || currentUser.name}\n` +
+      `💳 طريقة الدفع: شام كاش\n` +
+      `💵 المبلغ بالعملة: ${amountSYP} ل.س\n` +
+      `💰 المبلغ بالدولار: ${amountUSD.toFixed(2)} $\n` +
+      `💵 الرصيد الجديد: $${nextBal}`;
+
+    if (confirm(`✅ تم شحن رصيدك تلقائياً بنجاح!\nرصيدك الجديد: $${nextBal}\nاضغط موافق لفتح رسالة الإشعار لرقم الإدارة:`)) {
+      window.open(`https://wa.me/${adminWa}?text=${encodeURIComponent(msgText)}`, "_blank");
+    }
+    return;
+  }
 
   const newDepositItem = {
     id: "dep_" + Date.now(),
