@@ -221,7 +221,6 @@ function renderAdminStats() {
   if (document.getElementById("stat-total-deposits")) document.getElementById("stat-total-deposits").innerText = `$${approvedDeposits.toFixed(2)}`;
 }
 
-// --- الأقسام ---
 function handleAddCategory(e) {
   e.preventDefault();
   const name = (document.getElementById("cat-name")?.value || "").trim();
@@ -275,7 +274,6 @@ function deleteCategoryById(catId) {
   if (typeof renderCategories === "function") renderCategories();
 }
 
-// --- المنتجات والتسعير ونسبة الجملة العامة لجميع المحافظات ---
 function saveGlobalProfitPercent() {
   const val = parseFloat(document.getElementById("global-profit-percent")?.value || "0") || 0;
   setDB("global_profit_percent", val);
@@ -430,7 +428,6 @@ function deleteProductById(prodId) {
   renderAdminProductsTable();
 }
 
-// --- ربط API للمواقع وجلب الخدمات ---
 function loadSupplierSettingsForm() {
   const urlInp = document.getElementById("supplier-api-url");
   const keyInp = document.getElementById("supplier-api-key");
@@ -1357,7 +1354,6 @@ function loadSiteSettingsForm() {
   if (document.getElementById("setting-site-logo")) document.getElementById("setting-site-logo").value = s.logo || "";
   if (document.getElementById("setting-site-banner")) document.getElementById("setting-site-banner").value = Array.isArray(s.banners) ? s.banners.join("\n") : "";
   if (document.getElementById("setting-splash-image")) document.getElementById("setting-splash-image").value = s.splashImage || "";
-  if (document.getElementById("setting-shamcash-auto-link")) document.getElementById("setting-shamcash-auto-link").value = s.shamcashAutoLink || "";
   if (document.getElementById("setting-og-image")) document.getElementById("setting-og-image").value = localStorage.getItem("og_image_setting") || "";
   if (document.getElementById("setting-og-desc")) document.getElementById("setting-og-desc").value = localStorage.getItem("og_desc_setting") || "";
 }
@@ -1370,13 +1366,12 @@ function handleSiteSettingsUpdate(e) {
   const logo = (document.getElementById("setting-site-logo")?.value || "").trim();
   const banners = (document.getElementById("setting-site-banner")?.value || "").split("\n").map(x => x.trim()).filter(Boolean);
   const splashImage = (document.getElementById("setting-splash-image")?.value || "").trim();
-  const shamcashAutoLink = (document.getElementById("setting-shamcash-auto-link")?.value || "").trim();
   const ogImage = (document.getElementById("setting-og-image")?.value || "").trim();
   const ogDesc = (document.getElementById("setting-og-desc")?.value || "").trim();
 
   setDB("admin_whatsapp", whatsapp);
   setDB("whatsapp_channel_link", whatsappChannel);
-  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners, splashImage, shamcashAutoLink });
+  setDB("site_settings", { name, siteName: name, whatsapp, whatsappChannel, logo, banners, splashImage });
 
   if (ogImage) localStorage.setItem("og_image_setting", ogImage);
   if (ogDesc) localStorage.setItem("og_desc_setting", ogDesc);
