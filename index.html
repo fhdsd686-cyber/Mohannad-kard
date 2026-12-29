@@ -271,6 +271,46 @@
         </div>
       </div>
 
+      <!-- قسم مستقل داخل نافذة الإيداع: شام كاش اوتوماتيك -->
+      <div id="shamcash-auto-section" style="background: rgba(16, 185, 129, 0.08); border: 1.5px solid rgba(16, 185, 129, 0.45); border-radius: 18px; padding: 14px; margin-bottom: 14px; text-align: right;">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+          <span style="font-size: 0.95rem; font-weight: 800; color: #10b981;">
+            <i class="fa-solid fa-bolt"></i> شام كاش اوتوماتيك
+          </span>
+          <span style="font-size: 0.72rem; background: rgba(16, 185, 129, 0.2); color: #34d399; padding: 3px 8px; border-radius: 999px; font-weight: 700;">
+            شحن مباشر
+          </span>
+        </div>
+
+        <p style="font-size: 0.78rem; color: #cbd5e1; line-height: 1.6; margin-bottom: 10px;">
+          حوّل المبلغ إلى حساب شام كاش المعتمد ثم أدخل المبلغ ورقم العملية لشحن رصيدك فوراً.
+        </p>
+
+        <div class="deposit-account-copy-bar" style="margin-bottom: 10px;">
+          <span class="deposit-account-text" id="shamcash-auto-account-display" dir="ltr">b7a6624b69166fb60e741400cee2b8bd</span>
+          <button type="button" class="btn-copy-wallet" style="background: #10b981;" onclick="copyShamCashAutoAccount()">
+            <i class="fa-regular fa-copy"></i> نسخ
+          </button>
+        </div>
+
+        <div class="deposit-input-group">
+          <label class="deposit-label">المبلغ المحول:</label>
+          <input type="number" step="any" min="0.001" id="shamcash-auto-amount" class="deposit-field" placeholder="أدخل المبلغ" dir="ltr" oninput="updateShamCashAutoPreview()">
+          <div class="deposit-rate-hint">
+            <span>المعادلة التقديرية: <strong id="shamcash-auto-preview" style="color: #10b981;">0.00 $ / 0.00 ل.س</strong></span>
+          </div>
+        </div>
+
+        <div class="deposit-input-group" style="margin-bottom: 10px;">
+          <label class="deposit-label">رقم العملية:</label>
+          <input type="text" id="shamcash-auto-tx-input" class="deposit-field" placeholder="أدخل رقم العملية من شام كاش" dir="ltr">
+        </div>
+
+        <button type="button" id="btn-shamcash-auto-submit" class="btn-send-deposit" style="background: #10b981;" onclick="handleShamCashAutoDeposit()">
+          <i class="fa-solid fa-bolt"></i> شحن تلقائي الآن
+        </button>
+      </div>
+
       <div class="deposit-currency-switch">
         <button type="button" class="currency-tab active" id="tab-curr-usd" onclick="setDepositCurrency('USD')">
           إيداع بالدولار ($)
@@ -293,11 +333,6 @@
         <div class="deposit-input-group">
           <label class="deposit-label">اسم المرسل المحول منه:</label>
           <input type="text" id="deposit-sender-info" class="deposit-field" placeholder="أدخل اسم صاحب الحساب" required>
-        </div>
-
-        <div class="deposit-input-group">
-          <label class="deposit-label">رقم العملية (للشحن المباشر عبر شام كاش):</label>
-          <input type="text" id="deposit-tx-id" class="deposit-field" placeholder="أدخل رقم العملية من تطبيق شام كاش" dir="ltr">
         </div>
 
         <div class="deposit-input-group">
