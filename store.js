@@ -1250,7 +1250,8 @@ function toggleSidebar(force) {
   const pricingKeys = [
     "global_profit_percent",
     "category_profit_percents",
-    "global_wholesale_discount_percent"
+    "global_wholesale_discount_percent",
+    "global_deposit_rate"
   ];
 
   if (typeof window.setDB === "function" && !window.__mkPricingSetDB) {
@@ -1274,7 +1275,8 @@ function toggleSidebar(force) {
               settings: {
                 global_profit_percent: Number(safeGetDB("global_profit_percent", 0) || 0),
                 category_profit_percents: safeGetDB("category_profit_percents", {}) || {},
-                global_wholesale_discount_percent: Number(safeGetDB("global_wholesale_discount_percent", 0) || 0)
+                global_wholesale_discount_percent: Number(safeGetDB("global_wholesale_discount_percent", 0) || 0),
+                global_deposit_rate: Number(safeGetDB("global_deposit_rate", STORE_EXCHANGE_RATE) || STORE_EXCHANGE_RATE)
               }
             })
           }).catch(() => {});
