@@ -256,14 +256,15 @@ document.addEventListener("DOMContentLoaded", () => {
 function isNotificationForUser(notif, user) {
   if (!notif || !user) return false;
   if (notif.targetAll === true) return true;
-  const uName = (user.name || "").toLowerCase().trim();
-  const uFull = (user.fullname || "").toLowerCase().trim();
-  const uEmail = (user.email || "").toLowerCase().trim();
-  const nName = (notif.userName || "").toLowerCase().trim();
-  const nEmail = (notif.userEmail || "").toLowerCase().trim();
+  const uName = String(user.name || "").toLowerCase().trim();
+  const uFull = String(user.fullname || "").toLowerCase().trim();
+  const uUser = String(user.username || "").toLowerCase().trim();
+  const uEmail = String(user.email || "").toLowerCase().trim();
+  const nName = String(notif.userName || "").toLowerCase().trim();
+  const nEmail = String(notif.userEmail || "").toLowerCase().trim();
   return (
     (nEmail && uEmail && nEmail === uEmail) ||
-    (nName && (nName === uName || nName === uFull || nName === uEmail))
+    (nName && (nName === uName || nName === uFull || nName === uUser || nName === uEmail))
   );
 }
 
@@ -578,7 +579,174 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
+// --- store.js (الجزء 2/2: الإيداع التلقائي واليدوي، الأقسام، الطلبات، المزامنة، والبانر المتحرك) ---
+
+async function sendShamCashAutoWhatsAppAlert(details) {
+  const adminWa = getAdminWhatsAppNumber();
+  const msg =
+    `👤 المستخدم: ${details.userName || "مستخدم"}\n` +
+    `💳 طريقة الدفع: شام كاش\n` +
+    `💵 المبلغ بالعملة: ${Number(details.amountSYP || 0).toFixed(2)} ل.س\n` +
+    `💰 المبلغ بالدولار: $${Number(details.amountUSD || 0).toFixed(3)}\n` +
+    `💵 الرصيد الجديد: $${Number(details.newBalanceUSD || 0).toFixed(3)}\n` +
+    `🔢 رقم العملية: ${details.txId || ""}`;
+
+  try {
+    await fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "add_notification",
+        notification: {
+          id: "notif_auto_" + Date.now(),
+          userName: details.userName || "مستخدم",
+          userEmail: details.userEmail || "",
+          title: "إيداع اوتوماتيك ناجح ✅",
+          message: msg,
+          date: new Date().toLocaleString("ar-SY"),
+          read: false,
+          targetAll: false
+        }
+      })
+    });
+  } catch (e) {}
+
+  if (adminWa) {
+    window.open(`https://wa.me/${adminWa}?text=${encodeURIComponent(msg)}`, "_blank");
+  }
+}
+
+async function handleShamCashAutoDeposit(e) {
+  if (e && typeof e.preventDefault === "function") e.preventDefault();
+
+  const users = safeGetDB("users", []);
+  const currentUser = (Array.isArray(users) && users[0] && users[0].name !== "زائر") ? users[0] : null;
+  if (!currentUser) {
+    if (typeof openAuthModal === "function") openAuthModal();
+    return;
+  }
+  if (isSessionUserBanned(currentUser)) {
+    alert(STORE_BAN_MESSAGE);
+    return;
+  }
+
+  const txId = String(document.getElementById("deposit-tx-id")?.value || "").trim();
+  const rawAmount = parseFloat(document.getElementById("deposit-input-val")?.value || "0");
+  const sender = String(document.getElementById("deposit-sender-info")?.value || currentUser.fullname || currentUser.name || "").trim();
+  const note = String(document.getElementById("deposit-note")?.value || "").trim();
+  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1)
+    ? Number(activeDepositMethod.rate)
+    : getActiveExchangeRate();
+
+  if (!txId) {
+    alert("⚠️ يرجى إدخال رقم العملية.");
+    return;
+  }
+  if (Number.isNaN(rawAmount) || rawAmount <= 0) {
+    alert("⚠️ يرجى إدخال مبلغ صحيح أكبر من صفر.");
+    return;
+  }
+
+  const amountUSD = currentDepositCurrency === "USD"
+    ? Number(rawAmount.toFixed(3))
+    : Number((rawAmount / rate).toFixed(3));
+  const amountSYP = currentDepositCurrency === "SYP"
+    ? Number(rawAmount.toFixed(2))
+    : Number((rawAmount * rate).toFixed(2));
+
+  const autoBtn = document.getElementById("btn-submit-auto-dep");
+  const prevText = autoBtn ? autoBtn.innerHTML : "";
+  if (autoBtn) {
+    autoBtn.disabled = true;
+    autoBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> جاري التحقق...`;
+  }
+
+  const autoReqItem = {
+    id: "dep_auto_" + Date.now(),
+    userName: currentUser.fullname || currentUser.name || "مستخدم",
+    userEmail: currentUser.email || "",
+    methodName: "شام كاش",
+    account: activeDepositMethod?.account || "",
+    txId,
+    amountUSD,
+    amountSYP,
+    amount: amountUSD,
+    sender,
+    note,
+    date: new Date().toLocaleString("ar-SY"),
+    status: "معلق"
+  };
+
+  try {
+    const res = await fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "auto_shamcash_deposit",
+        txId,
+        currency: currentDepositCurrency,
+        rawAmount,
+        account: activeDepositMethod?.account || "",
+        identifier: currentUser.email || currentUser.name,
+        request: autoReqItem
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+
+    if (!res.ok || !data || data.ok !== true) {
+      alert(`❌ تم رفض الإيداع التلقائي ولم يُشحن الرصيد:\n${data?.error || "العملية غير موجودة أو لم تصل بعد إلى حساب شام كاش الموجود بالموقع أو المبلغ/العملة غير مطابقة."}`);
+      return;
+    }
+
+    const updatedBal = data.balanceUSD !== undefined && data.balanceUSD !== null
+      ? Number(Number(data.balanceUSD).toFixed(3))
+      : Number(((Number(currentUser.balanceUSD ?? currentUser.balance ?? 0) + amountUSD)).toFixed(3));
+
+    users[0] = { ...currentUser, balanceUSD: updatedBal, balance: updatedBal };
+    safeSetDB("users", users);
+
+    const regObj = safeGetDB("cloud_users_registry", {}) || {};
+    const regKey = String(currentUser.email || currentUser.name || "").toLowerCase().trim();
+    if (regKey && regObj[regKey]) {
+      regObj[regKey] = { ...regObj[regKey], balanceUSD: updatedBal, balance: updatedBal };
+      safeSetDB("cloud_users_registry", regObj);
+    }
+
+    const reqs = safeGetDB("deposit_requests", []) || [];
+    reqs.unshift({ ...autoReqItem, status: "مقبول تلقائي ✓" });
+    safeSetDB("deposit_requests", reqs);
+
+    updateUserUI();
+    closeDepositModal();
+
+    if (document.getElementById("deposit-tx-id")) document.getElementById("deposit-tx-id").value = "";
+    if (document.getElementById("deposit-input-val")) document.getElementById("deposit-input-val").value = "";
+    if (document.getElementById("deposit-note")) document.getElementById("deposit-note").value = "";
+    depositReceiptBase64 = "";
+    if (document.getElementById("deposit-file-text")) {
+      document.getElementById("deposit-file-text").innerText = "اختيار ملف إشعار التحويل...";
+    }
+
+    await sendShamCashAutoWhatsAppAlert({
+      userName: currentUser.fullname || currentUser.name || "مستخدم",
+      userEmail: currentUser.email || "",
+      amountSYP,
+      amountUSD,
+      newBalanceUSD: updatedBal,
+      txId
+    });
+
+    alert(`✅ تم إيداع اوتوماتيك بنجاح! رصيدك الجديد: $${updatedBal.toFixed(3)}`);
+  } catch (err) {
+    alert("❌ تعذر التحقق من الإيداع التلقائي حالياً ولم يُشحن الرصيد.");
+  } finally {
+    if (autoBtn) {
+      autoBtn.disabled = false;
+      autoBtn.innerHTML = prevText || `<i class="fa-solid fa-bolt"></i> إيداع اوتوماتيك`;
+    }
+  }
+}
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -592,11 +760,19 @@ function openDepositModal() {
   if (methods.length) {
     if (!activeDepositMethod) activeDepositMethod = methods[0];
     const sel = document.getElementById("deposit-methods-selector");
-    if (sel) sel.innerHTML = methods.map(m => `<button type="button" class="method-pill-btn ${activeDepositMethod.id === m.id ? 'active' : ''}" onclick="selectDepositMethod('${m.id}')"><span>${m.name}</span></button>`).join("");
+    if (sel) {
+      sel.innerHTML = methods.map(m =>
+        `<button type="button" class="method-pill-btn ${activeDepositMethod.id === m.id ? "active" : ""}" onclick="selectDepositMethod('${m.id}')"><span>${m.name}</span></button>`
+      ).join("");
+    }
     if (document.getElementById("deposit-active-name")) document.getElementById("deposit-active-name").innerText = activeDepositMethod.name;
     if (document.getElementById("deposit-display-account")) document.getElementById("deposit-display-account").innerText = activeDepositMethod.account;
-    if (document.getElementById("deposit-active-qr")) document.getElementById("deposit-active-qr").src = activeDepositMethod.qrImage || `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(activeDepositMethod.account)}`;
+    if (document.getElementById("deposit-active-qr")) {
+      document.getElementById("deposit-active-qr").src =
+        activeDepositMethod.qrImage || `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(activeDepositMethod.account)}`;
+    }
   }
+  calculateDepositConversion();
   document.getElementById("deposit-modal")?.classList.remove("hidden");
 }
 
@@ -608,16 +784,33 @@ function selectDepositMethod(id) {
 
 function closeDepositModal() { document.getElementById("deposit-modal")?.classList.add("hidden"); }
 function copyDepositNumber() { if (activeDepositMethod) navigator.clipboard.writeText(activeDepositMethod.account).then(() => alert("تم النسخ")); }
-function setDepositCurrency(c) { currentDepositCurrency = c; document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD"); document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP"); calculateDepositConversion(); }
+
+function setDepositCurrency(c) {
+  currentDepositCurrency = c;
+  document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD");
+  document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP");
+  const lbl = document.getElementById("deposit-amount-label");
+  if (lbl) lbl.innerText = c === "USD" ? "المبلغ المطلوب شحنه (USD):" : "المبلغ المطلوب شحنه (ل.س):";
+  calculateDepositConversion();
+}
+
 function calculateDepositConversion() {
   const v = parseFloat(document.getElementById("deposit-input-val")?.value) || 0;
   const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
   const el = document.getElementById("deposit-converted-val");
+  const rateInfo = document.getElementById("deposit-rate-info");
   if (el) el.innerText = currentDepositCurrency === "USD" ? `${v.toFixed(2)} $` : `${(v / rate).toFixed(3)} $`;
+  if (rateInfo) rateInfo.innerText = `(1$ = ${rate} ل.س)`;
 }
+
 function onDepositFileChosen(e) {
-  const f = e.target.files[0]; if (!f) return;
-  const r = new FileReader(); r.onload = ev => { depositReceiptBase64 = ev.target.result; }; r.readAsDataURL(f);
+  const f = e.target.files[0];
+  if (!f) return;
+  const fileText = document.getElementById("deposit-file-text");
+  if (fileText) fileText.innerText = f.name;
+  const r = new FileReader();
+  r.onload = ev => { depositReceiptBase64 = ev.target.result; };
+  r.readAsDataURL(f);
 }
 
 async function handleDepositSubmit(e) {
@@ -665,6 +858,11 @@ async function handleDepositSubmit(e) {
 
   if (typeof renderDepositRequests === "function") {
     renderDepositRequests();
+  }
+
+  depositReceiptBase64 = "";
+  if (document.getElementById("deposit-file-text")) {
+    document.getElementById("deposit-file-text").innerText = "اختيار ملف إشعار التحويل...";
   }
 
   closeDepositModal();
