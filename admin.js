@@ -656,10 +656,28 @@ async function syncUserBanToWorker(identifier, banned) {
 }
 
 async function sendNotificationToUserStore(targetObj, title, message) {
+  let uName = String(targetObj?.userName || "").trim();
+  let uEmail = String(targetObj?.userEmail || "").trim();
+
+  const regObj = getDB("cloud_users_registry", {}) || {};
+  const allUsers = Object.values(regObj);
+  const foundUser = allUsers.find(u => {
+    if (!u) return false;
+    const ue = String(u.email || "").toLowerCase().trim();
+    const un = String(u.name || "").toLowerCase().trim();
+    const uf = String(u.fullname || "").toLowerCase().trim();
+    return (uEmail && ue === uEmail.toLowerCase()) || (uName && (un === uName.toLowerCase() || uf === uName.toLowerCase()));
+  });
+
+  if (foundUser) {
+    if (!uEmail && foundUser.email) uEmail = String(foundUser.email).trim();
+    if (!uName && (foundUser.name || foundUser.fullname)) uName = String(foundUser.name || foundUser.fullname).trim();
+  }
+
   const notifItem = {
     id: "notif_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-    userName: targetObj?.userName || "",
-    userEmail: targetObj?.userEmail || "",
+    userName: uName,
+    userEmail: uEmail,
     title,
     message,
     date: new Date().toLocaleString("ar-SY"),
@@ -681,6 +699,10 @@ async function sendNotificationToUserStore(targetObj, title, message) {
       })
     });
   } catch (e) {}
+
+  if (typeof updateNotificationsBadgeUI === "function") {
+    try { updateNotificationsBadgeUI(); } catch (e) {}
+  }
 }
 
 function applyBalanceToAllStores(identifier, deltaUSD) {
