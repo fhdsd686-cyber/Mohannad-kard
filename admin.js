@@ -1,4 +1,4 @@
-// --- admin.js (الجزء 1/2: لوحة الإدارة، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
+// --- admin.js (الجزء 1/2: لوحة الإدارة، مزامنة وضع الصيانة مع Worker، الأقسام، المنتجات، العروض، والربط مع API المورد) ---
 
 let supplierCatalogCache = [];
 const USER_BAN_RESTRICTED_MESSAGE = "تم تقييد حسابك من الإدارة";
@@ -163,6 +163,21 @@ function switchAdminSection(secId, ev = null) {
   if (secId === "pricing-offers") renderCategoryOffersList();
 }
 
+async function syncMaintenanceModeToWorker(isMaint) {
+  try {
+    await fetch(ADMIN_SYNC_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "sync_settings",
+        settings: {
+          maintenance_mode: Boolean(isMaint)
+        }
+      })
+    });
+  } catch (e) {}
+}
+
 function syncMaintenanceButtonUI() {
   const btn = document.getElementById("admin-maintenance-btn");
   if (!btn) return;
@@ -171,11 +186,12 @@ function syncMaintenanceButtonUI() {
   btn.innerHTML = `<i class="fa-solid fa-power-off"></i> وضع الصيانة: ${isMaint ? "مفعل" : "معطل"}`;
 }
 
-function toggleMaintenanceMode() {
+async function toggleMaintenanceMode() {
   const nextVal = !Boolean(getDB("maintenance_mode", false));
   setDB("maintenance_mode", nextVal);
   syncMaintenanceButtonUI();
   if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+  await syncMaintenanceModeToWorker(nextVal);
   alert(nextVal ? "⚠️ تم تفعيل وضع الصيانة." : "✅ تم تعطيل وضع الصيانة.");
 }
 
