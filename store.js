@@ -547,9 +547,14 @@ function closeFeatureModal() {
 }
 
 function checkMaintenanceGate() {
+  safeSetDB("maintenance_mode", false);
   const modal = document.getElementById("maintenance-modal");
-  const users = safeGetDB("users", []);
-  if (modal) modal.classList.toggle("hidden", !(safeGetDB("maintenance_mode", false) && !isCurrentUserAdmin(users[0])));
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.style.setProperty("display", "none", "important");
+  modal.style.setProperty("visibility", "hidden", "important");
+  modal.style.setProperty("opacity", "0", "important");
+  modal.style.setProperty("pointer-events", "none", "important");
 }
 
 function loadSiteSettings() {
@@ -578,6 +583,9 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
+```[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)
+
+أخبرني عندما تكون جاهزاً لأعطيك **الجزء 2 من 2** من ملف `store.js` كاملاً.
 // --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
@@ -1062,6 +1070,9 @@ function toggleSidebar(force) {
         }
         writePrefixed("site_settings", nextSettings);
 
+        if (srcSettings.maintenance_mode !== undefined) {
+          writePrefixed("maintenance_mode", Boolean(srcSettings.maintenance_mode));
+        }
         if (srcSettings.global_profit_percent !== undefined) {
           writePrefixed("global_profit_percent", Number(srcSettings.global_profit_percent) || 0);
         }
@@ -1077,6 +1088,7 @@ function toggleSidebar(force) {
 
         if (typeof loadSiteSettings === "function") loadSiteSettings();
         if (typeof updateUserUI === "function") updateUserUI();
+        if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
       }
 
       try {
@@ -1423,3 +1435,6 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
+```[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span)[span_5](start_span)[span_5](end_span)
+
+بعد لصق هذا الجزء وتحديث أرقام النسخ (`?v=...`) في ملف HTML، امسح بيانات الموقع/الكاش من متصفح هاتفك الرسمي إذا بقيت نسخة قديمة تظهر[span_6](start_span)[span_6](end_span)[span_7](start_span)[span_7](end_span)[span_8](start_span)[span_8](end_span). هل تم تطبيق الكودين بنجاح، أم تحتاج مساعدة في ملف آخر؟
