@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، الإشعارات، التسعير، وجلب حالة الطلب ورد المورد) ---
+// --- store.js (الجزء 1/2: الإعدادات، القفل، الإشعارات، التسعير، وجلب حالة الطلب ورد المورد) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -241,17 +241,6 @@ function getUserDailyOrdersStats(user) {
   const totalUSD = userOrders.reduce((sum, o) => sum + Number(o.price || 0), 0);
   return { count: userOrders.length, totalUSD, userOrders };
 }
-
-document.addEventListener("DOMContentLoaded", () => {
-  try { cleanupExpiredOrders24h(); } catch (e) {}
-  try { loadSiteSettings(); } catch (e) {}
-  try { renderCategories(); } catch (e) {}
-  try { updateUserUI(); } catch (e) {}
-  try { initSavedTheme(); } catch (e) {}
-  try { checkIncomingNotifications(); } catch (e) {}
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  if (typeof checkAuthGate === "function") checkAuthGate();
-});
 
 function isNotificationForUser(notif, user) {
   if (!notif || !user) return false;
@@ -728,9 +717,17 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-```[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)
 
-أخبرني لتكملة **الجزء 2 من 2** لملف `store.js` وتحديث النسخ في `index.html`[span_7](start_span)[span_7](end_span).
+document.addEventListener("DOMContentLoaded", () => {
+  try { cleanupExpiredOrders24h(); } catch (e) {}
+  try { loadSiteSettings(); } catch (e) {}
+  try { renderCategories(); } catch (e) {}
+  try { updateUserUI(); } catch (e) {}
+  try { initSavedTheme(); } catch (e) {}
+  try { checkIncomingNotifications(); } catch (e) {}
+  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+  if (typeof checkAuthGate === "function") checkAuthGate();
+});
 // --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
@@ -1557,17 +1554,3 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
-```[span_2](start_span)[span_2](end_span)
-
-### سطر تحديث النسخة في `index.html` (`?v=2055`):
-استبدل أسطر استدعاء الملفات في `index.html` بهذه الأسطر المحدثة على `?v=2055`[span_3](start_span)[span_3](end_span):
-
-```html
-  <link rel="stylesheet" href="style.css?v=2055">
-  <script src="data.js?v=2055"></script>
-  <script src="auth.js?v=2055"></script>
-  <script src="store.js?v=2055"></script>
-  <script src="admin.js?v=2055"></script>
-```[span_4](start_span)[span_4](end_span)
-
-هل يظهر معك رد المورد وحالة الطلب المحدثة الآن عند فتح **الطلبات** أو **تفاصيل الطلب** بعد رفع الملفات وتحديث النسخة؟
