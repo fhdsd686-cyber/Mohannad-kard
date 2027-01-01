@@ -717,18 +717,14 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
+```[span_2](start_span)[span_2](end_span)
 
-document.addEventListener("DOMContentLoaded", () => {
-  try { cleanupExpiredOrders24h(); } catch (e) {}
-  try { loadSiteSettings(); } catch (e) {}
-  try { renderCategories(); } catch (e) {}
-  try { updateUserUI(); } catch (e) {}
-  try { initSavedTheme(); } catch (e) {}
-  try { checkIncomingNotifications(); } catch (e) {}
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  if (typeof checkAuthGate === "function") checkAuthGate();
-});
-// --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
+---
+
+### الجزء 2 من 2 (`store.js` كاملاً):
+
+```javascript
+// --- store.js (الجزء 2/2: الإيداع، الأقسام مع الوصف، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
   toggleSidebar(false);
@@ -859,17 +855,24 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
 
   const allCats = safeGetDB("categories", []);
+  const matchedCat = Array.isArray(allCats) ? allCats.find(c => String(c.id) === String(catId)) : null;
+  const catDescText = String(matchedCat?.desc || "").trim();
+  const catDescHTML = catDescText
+    ? `<p style="color:#cbd5e1;font-size:0.84rem;line-height:1.7;margin:-6px 0 14px;background:#0c1527;border:1px solid rgba(56,189,248,0.22);padding:10px 12px;border-radius:12px;">${catDescText}</p>`
+    : "";
+
   const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
   if (subs.length > 0) {
     container.className = "categories-app-grid";
-    container.innerHTML = subs.map(s => `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${s.image || defImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${s.image || defImg}"></div><span class="cat-app-label">${s.name}</span></div>`).join("");
+    container.innerHTML = (catDescText ? `<div style="grid-column:1 / -1;">${catDescHTML}</div>` : "") +
+      subs.map(s => `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${s.image || defImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${s.image || defImg}"></div><span class="cat-app-label">${s.name}</span></div>`).join("");
     return;
   }
 
   const catProducts = (safeGetDB("products", []) || []).filter(p => p.categoryId === catId);
   if (!catProducts.length) {
     container.className = "service-order-wrapper";
-    container.innerHTML = `<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
+    container.innerHTML = `${catDescHTML}<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
     return;
   }
 
@@ -887,6 +890,7 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
   if (!isBal) {
     container.className = "service-order-wrapper";
     container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
+      ${catDescHTML}
       <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
         <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
         <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
@@ -909,6 +913,356 @@ function openCategory(catId, catName, catImage, parentInfo = null) {
 
   container.className = "service-order-wrapper";
   container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
+    ${catDescHTML}
+    <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
+      <div style="display:flex;justify-content:center;gap:12px;align-items:center;margin-bottom:14px;background:#0c1527;padding:10px;border-radius:14px;border:1px solid rgba(56,189,248,0.28);">
+        <span id="srv-price-usd-pill" style="background:#0284c7;color:#fff;font-weight:800;padding:4px 12px;border-radius:999px;font-size:0.9rem;" dir="ltr">$ 0.000</span>
+        <span id="srv-price-syp-pill" style="color:#38bdf8;font-weight:700;font-size:0.95rem;" dir="ltr">0.00 SYP</span>
+      </div>
+      <div class="field-block"><label class="field-label">ادخل رقم هاتفك</label><input type="tel" inputmode="numeric" id="srv-target-input" class="field-input" placeholder="09xxxxxxxx" required dir="ltr"></div>
+      <select id="srv-package-select" style="display:none;" onchange="onPackageSelectChange()">${opts}</select>
+      ${tierSelectHTML}
+      <input type="hidden" id="srv-qty-input" value="1">
+      <div class="order-summary-bar"><span>السعر المطلوب:</span><strong id="srv-price-display" style="color:var(--accent-cyan);font-size:1.1rem;">${formatStoreAmount(0)}</strong></div>
+      <div style="display:flex;gap:10px;margin-top:8px;">
+        <button type="submit" id="btn-submit-service-order" class="btn-confirm-order" style="flex:1;margin:0;"><i class="fa-solid fa-paper-plane"></i> شراء</button>
+        <button type="button" onclick="backToCategories()" style="background:transparent;border:1px solid #38bdf8;color:#38bdf8;padding:12px 20px;border-radius:14px;font-weight:700;cursor:pointer;">إلغاء</button>
+      </div>
+      <div style="margin-top:14px;background:#0c1527;border:1px solid rgba(56,189,248,0.22);border-radius:12px;padding:12px;font-size:0.82rem;line-height:1.8;color:#cbd5e1;">
+        <div style="color:#38bdf8;font-weight:700;margin-bottom:4px;">الخدمة: ${catName}</div>
+        <div>التحويل يعمل تلقائياً وبسرعة.</div>
+        <div style="color:#ef4444;margin-top:4px;"><strong>ملاحظة:</strong> عدم وضع رمز النداء +963</div>
+        <div style="color:#94a3b8;">أرقام MTN تبدأ بـ 094، 095، 096 | سيرياتيل تبدأ بـ 093، 098، 099.</div>
+      </div>
+    </form>`;
+
+  onPackageSelectChange();
+}
+
+function onPackageSelectChange() {
+  const select = document.getElementById("srv-package-select");
+  const display = document.getElementById("srv-price-display");
+  const usdPill = document.getElementById("srv-price-usd-pill");
+  const sypPill = document.getElementById("srv-price-syp-pill");
+  const qtyInput = document.getElementById("srv-qty-input");
+  const qty = qtyInput ? Math.max(1, parseFloat(qtyInput.value || "1") || 1) : 1;
+  const tierEl = document.getElementById("srv-balance-tier-select");
+  const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
+
+  if (!select) return;
+  const opt = select.options[select.selectedIndex];
+  const allProducts = safeGetDB("products", []) || [];
+  const matchedProduct = opt && opt.value ? allProducts.find(p => String(p.id) === String(opt.value)) : null;
+  const baseUnitUSD = matchedProduct
+    ? calculateProductFinalPrice(matchedProduct)
+    : (opt && opt.dataset.price ? parseFloat(opt.dataset.price) : 0);
+
+  const totalUSD = tierEl ? (baseUnitUSD * tierVal * qty) : (baseUnitUSD * qty);
+  const activeRate = getActiveExchangeRate();
+
+  if (display) display.innerText = formatStoreAmount(totalUSD);
+  if (usdPill) usdPill.innerText = `$ ${totalUSD.toFixed(3)}`;
+  if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
+}
+
+async function handleServiceOrder(e, catId, catName) {
+  e.preventDefault();
+  const users = safeGetDB("users", []);
+  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+
+  let bannedNow = isSessionUserBanned(users[0]);
+  if (!bannedNow && typeof window.checkRemoteBanStatus === "function") {
+    bannedNow = await window.checkRemoteBanStatus(users[0]);
+  }
+  if (bannedNow) {
+    alert(STORE_BAN_MESSAGE);
+    return;
+  }
+
+  const isBal = isBalanceSection(catName);
+  const prodId = document.getElementById("srv-package-select")?.value;
+  const allProducts = safeGetDB("products", []) || [];
+  const product = allProducts.find(p => p.id === prodId) || (isBal ? allProducts.find(p => p.categoryId === catId) : null);
+  if (!product) return;
+
+  const rawTarget = (document.getElementById("srv-target-input")?.value || "").trim();
+  const qtyInput = document.getElementById("srv-qty-input");
+  const orderQty = isBal ? 1 : Math.max(1, parseFloat(qtyInput?.value || "1") || 1);
+  const tierEl = document.getElementById("srv-balance-tier-select");
+  const tierVal = tierEl ? Math.max(0.01, parseFloat(tierEl.value || "1") || 1) : 1;
+  const totalPrice = Number((calculateProductFinalPrice(product) * (tierEl ? tierVal : 1) * orderQty).toFixed(3));
+
+  if ((users[0].balanceUSD || 0) < totalPrice) {
+    alert("⚠️ رصيدك لا يكفي لإتمام الطلب.");
+    return;
+  }
+
+  const btn = document.getElementById("btn-submit-service-order");
+  if (btn) { btn.disabled = true; btn.innerText = "جاري الإرسال..."; }
+
+  const supCfg = getActiveSupplierConfig(product);
+  const supId = (product.supplierId || "").trim();
+  const uuid = generateUUIDv4();
+  let supOrderId = uuid;
+  let orderStatus = "تم الإرسال ✓";
+  let supplierReply = "";
+  const apiQty = tierEl ? Number((tierVal * orderQty).toFixed(2)) : orderQty;
+
+  if (supId && supCfg.token) {
+    try {
+      let res;
+      if (supCfg.type === "smm_panel") {
+        const u = `${supCfg.orderUrl}?key=${encodeURIComponent(supCfg.token)}&action=add&service=${encodeURIComponent(supId)}&quantity=${encodeURIComponent(apiQty)}&link=${encodeURIComponent(rawTarget)}`;
+        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
+      } else {
+        const u = `${supCfg.orderUrl}/${encodeURIComponent(supId)}/params?qty=${encodeURIComponent(apiQty)}&playerId=${encodeURIComponent(rawTarget)}&order_uuid=${encodeURIComponent(uuid)}`;
+        res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(u)}&token=${encodeURIComponent(supCfg.token)}`);
+      }
+      const raw = await res.text();
+      let result = {};
+      try { result = JSON.parse(raw); } catch (err) {}
+      if (result.order_id || result.id || result.order || result.data?.order_id) {
+        supOrderId = result.data?.order_id || result.order_id || result.order || result.id || uuid;
+        orderStatus = "تم الإرسال للمورد ✓";
+      }
+      supplierReply = extractValidSupplierReply(result);
+    } catch (err) {}
+  }
+
+  users[0].balanceUSD = Number(((users[0].balanceUSD || 0) - totalPrice).toFixed(3));
+  users[0].balance = users[0].balanceUSD;
+  safeSetDB("users", users);
+
+  try {
+    fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "set_user_balance",
+        identifier: users[0].email || users[0].name,
+        balanceUSD: users[0].balanceUSD
+      })
+    }).catch(() => {});
+  } catch (e) {}
+
+  const nowTs = Date.now();
+  const orders = cleanupExpiredOrders24h();
+  orders.unshift({
+    id: "ord_" + nowTs,
+    timestamp: nowTs,
+    userName: users[0].name,
+    userEmail: users[0].email || "",
+    supplierId: supId,
+    supplierOrderId: supOrderId,
+    supplierReply,
+    categoryName: catName,
+    packageName: product.name,
+    tier: tierEl ? tierEl.value : "",
+    qty: orderQty,
+    target: rawTarget,
+    price: totalPrice,
+    date: new Date(nowTs).toLocaleString("ar-SY"),
+    status: orderStatus
+  });
+  safeSetDB("orders", orders);
+
+  if (btn) { btn.disabled = false; btn.innerText = isBal ? "شراء" : "تأكيد الطلب والشحن الفوري"; }
+  updateUserUI();
+  alert("✅ تم إرسال الطلب بنجاح!");
+  backToCategories();
+}
+
+function backToCategories() {
+  if (currentParentCategory) { const p = curren// --- store.js (الجزء 2/2: الإيداع، الأقسام مع الوصف، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
+
+function openDepositModal() {
+  toggleSidebar(false);
+  const users = safeGetDB("users", []);
+  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(users[0])) { alert(STORE_BAN_MESSAGE); return; }
+
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  let methods = safeGetDB("depositMethods", fallback);
+  if (!Array.isArray(methods) || !methods.length) methods = fallback;
+  if (methods.length) {
+    if (!activeDepositMethod) activeDepositMethod = methods[0];
+    const sel = document.getElementById("deposit-methods-selector");
+    if (sel) sel.innerHTML = methods.map(m => `<button type="button" class="method-pill-btn ${activeDepositMethod.id === m.id ? 'active' : ''}" onclick="selectDepositMethod('${m.id}')"><span>${m.name}</span></button>`).join("");
+    if (document.getElementById("deposit-active-name")) document.getElementById("deposit-active-name").innerText = activeDepositMethod.name;
+    if (document.getElementById("deposit-display-account")) document.getElementById("deposit-display-account").innerText = activeDepositMethod.account;
+    if (document.getElementById("deposit-active-qr")) document.getElementById("deposit-active-qr").src = activeDepositMethod.qrImage || `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(activeDepositMethod.account)}`;
+  }
+  document.getElementById("deposit-modal")?.classList.remove("hidden");
+}
+
+function selectDepositMethod(id) {
+  const fallback = typeof initialDepositMethods !== "undefined" ? initialDepositMethods : [];
+  const found = safeGetDB("depositMethods", fallback).find(m => m.id === id);
+  if (found) { activeDepositMethod = found; openDepositModal(); }
+}
+
+function closeDepositModal() { document.getElementById("deposit-modal")?.classList.add("hidden"); }
+function copyDepositNumber() { if (activeDepositMethod) navigator.clipboard.writeText(activeDepositMethod.account).then(() => alert("تم النسخ")); }
+function setDepositCurrency(c) { currentDepositCurrency = c; document.getElementById("tab-curr-usd")?.classList.toggle("active", c === "USD"); document.getElementById("tab-curr-syp")?.classList.toggle("active", c === "SYP"); calculateDepositConversion(); }
+function calculateDepositConversion() {
+  const v = parseFloat(document.getElementById("deposit-input-val")?.value) || 0;
+  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
+  const el = document.getElementById("deposit-converted-val");
+  if (el) el.innerText = currentDepositCurrency === "USD" ? `${v.toFixed(2)} $` : `${(v / rate).toFixed(3)} $`;
+}
+function onDepositFileChosen(e) {
+  const f = e.target.files[0]; if (!f) return;
+  const r = new FileReader(); r.onload = ev => { depositReceiptBase64 = ev.target.result; }; r.readAsDataURL(f);
+}
+
+async function handleDepositSubmit(e) {
+  e.preventDefault();
+  const users = safeGetDB("users", []);
+  const currentUser = users[0] || {};
+  if (!currentUser.name || currentUser.name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(currentUser)) { alert(STORE_BAN_MESSAGE); return; }
+
+  const v = parseFloat(document.getElementById("deposit-input-val").value) || 0;
+  const sender = document.getElementById("deposit-sender-info").value.trim();
+  const note = (document.getElementById("deposit-note")?.value || "").trim();
+  const rate = (activeDepositMethod && Number(activeDepositMethod.rate) > 1) ? Number(activeDepositMethod.rate) : getActiveExchangeRate();
+  const amountUSD = currentDepositCurrency === "USD" ? v : Number((v / rate).toFixed(3));
+  const methodName = activeDepositMethod?.name || "شام كاش";
+
+  const newDepositItem = {
+    id: "dep_" + Date.now(),
+    userName: currentUser.name || "زائر",
+    userEmail: currentUser.email || "",
+    methodName,
+    amountUSD,
+    amount: amountUSD,
+    sender,
+    note,
+    receipt: depositReceiptBase64,
+    date: new Date().toLocaleString("ar-SY"),
+    status: "معلق"
+  };
+
+  const reqs = safeGetDB("deposit_requests", []);
+  reqs.unshift(newDepositItem);
+  safeSetDB("deposit_requests", reqs);
+
+  try {
+    await fetch(SUPPLIER_WORKER_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        type: "deposit_request",
+        request: newDepositItem
+      })
+    });
+  } catch (err) {}
+
+  if (typeof renderDepositRequests === "function") {
+    renderDepositRequests();
+  }
+
+  closeDepositModal();
+  const adminWa = getAdminWhatsAppNumber();
+  const adminMsg = encodeURIComponent(`🔔 طلب إيداع جديد\nالمستخدم: ${currentUser.name || "زائر"}\nالوسيلة: ${methodName}\nالمبلغ: $${amountUSD.toFixed(2)}\nالمرسل: ${sender}`);
+  if (confirm("✅ تم تسجيل طلب الشحن بنجاح!\nاضغط موافق لإرسال إشعار للإدارة عبر واتساب:")) {
+    window.open(`https://wa.me/${adminWa}?text=${adminMsg}`, "_blank");
+  }
+}
+
+function renderCategories(filterText = "") {
+  const container = document.getElementById("categories-container");
+  if (!container) return;
+  const cats = safeGetDB("categories", []);
+  const q = (filterText || "").trim().toLowerCase();
+  const mainCats = (Array.isArray(cats) ? cats : []).filter(c => c && !c.parentId && c.name && c.name.toLowerCase().includes(q));
+  container.innerHTML = "";
+  const defImg = "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
+  mainCats.forEach(cat => {
+    const item = document.createElement("div");
+    item.className = "cat-app-item";
+    item.onclick = () => openCategory(cat.id, cat.name, cat.image, null);
+    const imgSrc = (cat.image && cat.image.trim().length > 10) ? cat.image : defImg;
+    item.innerHTML = `<div class="cat-app-avatar"><img src="${imgSrc}" alt="${cat.name}" onerror="this.src='${defImg}'"></div><span class="cat-app-label">${cat.name}</span>`;
+    container.appendChild(item);
+  });
+}
+
+function filterCategories() { renderCategories(document.getElementById("category-search")?.value.trim() || ""); }
+
+function openCategory(catId, catName, catImage, parentInfo = null) {
+  const users = safeGetDB("users", []);
+  if (!users[0] || !users[0].name || users[0].name === "زائر") { if (typeof openAuthModal === "function") openAuthModal(); return; }
+  if (isSessionUserBanned(users[0])) { alert(STORE_BAN_MESSAGE); return; }
+
+  currentParentCategory = parentInfo;
+  document.getElementById("categories-container")?.classList.add("hidden");
+  document.querySelector(".search-pill-box")?.classList.add("hidden");
+  document.getElementById("products-view")?.classList.remove("hidden");
+  document.getElementById("current-category-title").innerText = catName;
+  const container = document.getElementById("products-container");
+  const defImg = (catImage && catImage.trim().length > 10) ? catImage : "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=300&q=80";
+
+  const allCats = safeGetDB("categories", []);
+  const matchedCat = Array.isArray(allCats) ? allCats.find(c => String(c.id) === String(catId)) : null;
+  const catDescText = String(matchedCat?.desc || "").trim();
+  const catDescHTML = catDescText
+    ? `<p style="color:#cbd5e1;font-size:0.84rem;line-height:1.7;margin:-6px 0 14px;background:#0c1527;border:1px solid rgba(56,189,248,0.22);padding:10px 12px;border-radius:12px;">${catDescText}</p>`
+    : "";
+
+  const subs = (Array.isArray(allCats) ? allCats : []).filter(c => c.parentId === catId);
+  if (subs.length > 0) {
+    container.className = "categories-app-grid";
+    container.innerHTML = (catDescText ? `<div style="grid-column:1 / -1;">${catDescHTML}</div>` : "") +
+      subs.map(s => `<div class="cat-app-item" onclick="openCategory('${s.id}','${s.name.replace(/'/g, "\\'")}','${s.image || defImg}',{id:'${catId}',name:'${catName.replace(/'/g, "\\'")}',image:'${defImg}'})"><div class="cat-app-avatar"><img src="${s.image || defImg}"></div><span class="cat-app-label">${s.name}</span></div>`).join("");
+    return;
+  }
+
+  const catProducts = (safeGetDB("products", []) || []).filter(p => p.categoryId === catId);
+  if (!catProducts.length) {
+    container.className = "service-order-wrapper";
+    container.innerHTML = `${catDescHTML}<div style="text-align:center;padding:24px;"><p style="color:#94a3b8;margin-bottom:12px;">لا توجد خدمات أو باقات في هذا القسم حالياً.</p><button class="btn-back-pill" onclick="backToCategories()">رجوع</button></div>`;
+    return;
+  }
+
+  const isBal = isBalanceSection(catName);
+  const tiers = getBalanceTiersForCategory(catName);
+  const hasTiers = tiers.length > 0;
+
+  let opts = `<option value="" disabled selected>اختر الباقة أو الخدمة</option>`;
+  catProducts.forEach((p, idx) => {
+    const unitUSD = calculateProductFinalPrice(p);
+    const selectedAttr = (isBal && idx === 0) ? "selected" : "";
+    opts += `<option value="${p.id}" data-price="${unitUSD}" ${selectedAttr}>${p.name} (${formatStoreAmount(unitUSD)})</option>`;
+  });
+
+  if (!isBal) {
+    container.className = "service-order-wrapper";
+    container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
+      ${catDescHTML}
+      <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
+        <div class="field-block"><label class="field-label">المعرف (ID) أو الرابط أو الحساب</label><input type="text" id="srv-target-input" class="field-input" placeholder="أدخل المعرف أو الرابط المطلوب" required dir="ltr"></div>
+        <div class="field-block"><label class="field-label">اختر الباقة / الخدمة</label><select id="srv-package-select" class="field-select" required onchange="onPackageSelectChange()">${opts}</select></div>
+        <div class="field-block"><label class="field-label">الكمية</label><input type="number" id="srv-qty-input" class="field-input" min="1" step="1" value="1" oninput="onPackageSelectChange()" dir="ltr"></div>
+        <div class="order-summary-bar"><span>السعر المطلوب:</span><strong id="srv-price-display" style="color:var(--accent-cyan);font-size:1.1rem;">${formatStoreAmount(0)}</strong></div>
+        <button type="submit" id="btn-submit-service-order" class="btn-confirm-order"><i class="fa-solid fa-paper-plane"></i> تأكيد الطلب والشحن الفوري</button>
+      </form>`;
+    onPackageSelectChange();
+    return;
+  }
+
+  const tierSelectHTML = hasTiers ? `
+    <div class="field-block">
+      <label class="field-label">اختر باقة الرصيد</label>
+      <select id="srv-balance-tier-select" class="field-select" onchange="onPackageSelectChange()">
+        ${tiers.map((t, idx) => `<option value="${t}" ${idx === 0 ? "selected" : ""}>${t}</option>`).join("")}
+      </select>
+    </div>
+  ` : "";
+
+  container.className = "service-order-wrapper";
+  container.innerHTML = `<div class="service-top-card"><div class="service-logo-box"><img src="${defImg}"></div><h2 class="service-title-text">${catName}</h2></div>
+    ${catDescHTML}
     <form class="service-order-form" onsubmit="handleServiceOrder(event,'${catId}','${catName.replace(/'/g, "\\'")}')">
       <div style="display:flex;justify-content:center;gap:12px;align-items:center;margin-bottom:14px;background:#0c1527;padding:10px;border-radius:14px;border:1px solid rgba(56,189,248,0.28);">
         <span id="srv-price-usd-pill" style="background:#0284c7;color:#fff;font-weight:800;padding:4px 12px;border-radius:999px;font-size:0.9rem;" dir="ltr">$ 0.000</span>
@@ -1485,6 +1839,14 @@ async function syncNotificationsAndBadgeFromWorker() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  try { cleanupExpiredOrders24h(); } catch (e) {}
+  try { loadSiteSettings(); } catch (e) {}
+  try { renderCategories(); } catch (e) {}
+  try { updateUserUI(); } catch (e) {}
+  try { initSavedTheme(); } catch (e) {}
+  try { checkIncomingNotifications(); } catch (e) {}
+  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+  if (typeof checkAuthGate === "function") checkAuthGate();
   setTimeout(syncNotificationsAndBadgeFromWorker, 600);
   setInterval(syncNotificationsAndBadgeFromWorker, 20000);
 });
