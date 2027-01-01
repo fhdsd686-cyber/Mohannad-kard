@@ -1,4 +1,4 @@
-// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، الإشعارات، والتسعير من المورد) ---
+// --- store.js (الجزء 1/2: الإعدادات، الإيداع، الأقسام، قفل الحظر، الإشعارات، التسعير، وجلب حالة الطلب ورد المورد) ---
 
 let currentDepositCurrency = "USD";
 let activeDepositMethod = null;
@@ -241,17 +241,6 @@ function getUserDailyOrdersStats(user) {
   const totalUSD = userOrders.reduce((sum, o) => sum + Number(o.price || 0), 0);
   return { count: userOrders.length, totalUSD, userOrders };
 }
-
-document.addEventListener("DOMContentLoaded", () => {
-  try { cleanupExpiredOrders24h(); } catch (e) {}
-  try { loadSiteSettings(); } catch (e) {}
-  try { renderCategories(); } catch (e) {}
-  try { updateUserUI(); } catch (e) {}
-  try { initSavedTheme(); } catch (e) {}
-  try { checkIncomingNotifications(); } catch (e) {}
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  if (typeof checkAuthGate === "function") checkAuthGate();
-});
 
 function isNotificationForUser(notif, user) {
   if (!notif || !user) return false;
@@ -726,9 +715,17 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
-```[span_8](start_span)[span_8](end_span)
 
-اكتب **«تم1»** لأعطيك **الجزء 2 من 2** من ملف `store.js` كاملاً.
+document.addEventListener("DOMContentLoaded", () => {
+  try { cleanupExpiredOrders24h(); } catch (e) {}
+  try { loadSiteSettings(); } catch (e) {}
+  try { renderCategories(); } catch (e) {}
+  try { updateUserUI(); } catch (e) {}
+  try { initSavedTheme(); } catch (e) {}
+  try { checkIncomingNotifications(); } catch (e) {}
+  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+  if (typeof checkAuthGate === "function") checkAuthGate();
+});
 // --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
@@ -1555,6 +1552,3 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
-```[span_1](start_span)[span_1](end_span)
-
-بعد رفع `store.js` وتحديث رقم النسخة (`?v=...`) في `index.html` ومسح الكاش، افتح **الطلبات** أو **التفاصيل** لطلب مرسل للمورد وتأكد من ظهور الحالة والرد[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span). هل ظهر معك رد المورد والحالة المحدثة الآن؟
