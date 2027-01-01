@@ -242,6 +242,17 @@ function getUserDailyOrdersStats(user) {
   return { count: userOrders.length, totalUSD, userOrders };
 }
 
+document.addEventListener("DOMContentLoaded", () => {
+  try { cleanupExpiredOrders24h(); } catch (e) {}
+  try { loadSiteSettings(); } catch (e) {}
+  try { renderCategories(); } catch (e) {}
+  try { updateUserUI(); } catch (e) {}
+  try { initSavedTheme(); } catch (e) {}
+  try { checkIncomingNotifications(); } catch (e) {}
+  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
+  if (typeof checkAuthGate === "function") checkAuthGate();
+});
+
 function isNotificationForUser(notif, user) {
   if (!notif || !user) return false;
   if (notif.targetAll === true) return true;
@@ -458,22 +469,27 @@ async function refreshOrderStatusFromSupplier(orderId) {
 
   if (!supOrderId || !supCfg.token) return order;
 
-  try {
-    let queryUrl = "";
-    if (supCfg.type === "smm_panel") {
-      queryUrl = `${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supOrderId)}`;
-    } else {
-      queryUrl = `${supCfg.checkUrl}/${encodeURIComponent(supOrderId)}?order_id=${encodeURIComponent(supOrderId)}&order_uuid=${encodeURIComponent(supOrderId)}`;
-    }
+  const candidateUrls = [];
+  if (supCfg.type === "smm_panel") {
+    candidateUrls.push(`${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supOrderId)}`);
+  } else {
+    candidateUrls.push(`${supCfg.checkUrl}/${encodeURIComponent(supOrderId)}?order_id=${encodeURIComponent(supOrderId)}&order_uuid=${encodeURIComponent(supOrderId)}`);
+    candidateUrls.push(`${supCfg.checkUrl}?order_id=${encodeURIComponent(supOrderId)}&order_uuid=${encodeURIComponent(supOrderId)}`);
+    candidateUrls.push(`${supCfg.baseUrl}/client/api/orders/${encodeURIComponent(supOrderId)}`);
+    candidateUrls.push(`${supCfg.baseUrl}/client/api/orders?order_id=${encodeURIComponent(supOrderId)}`);
+  }
 
-    const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(queryUrl)}&token=${encodeURIComponent(supCfg.token)}`, {
-      cache: "no-store"
-    });
-    const rawText = await res.text();
-    let parsed = null;
-    try { parsed = JSON.parse(rawText); } catch (e) {}
+  for (const queryUrl of candidateUrls) {
+    try {
+      const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(queryUrl)}&token=${encodeURIComponent(supCfg.token)}`, {
+        cache: "no-store"
+      });
+      if (!res.ok) continue;
+      const rawText = await res.text();
+      let parsed = null;
+      try { parsed = JSON.parse(rawText); } catch (e) {}
+      if (!parsed || typeof parsed !== "object") continue;
 
-    if (parsed && typeof parsed === "object") {
       const replyText = extractValidSupplierReply(parsed);
       const rawSt =
         parsed.status ??
@@ -485,18 +501,15 @@ async function refreshOrderStatusFromSupplier(orderId) {
         "";
       const normalizedSt = normalizeSupplierStatusText(rawSt, Boolean(replyText));
 
-      if (replyText) {
-        orders[idx].supplierReply = replyText;
+      if (replyText || normalizedSt) {
+        if (replyText) orders[idx].supplierReply = replyText;
+        if (normalizedSt) orders[idx].status = normalizedSt;
+        else if (replyText && orders[idx].status === "تم الإرسال للمورد ✓") orders[idx].status = "مقبول ✓";
+        safeSetDB("orders", orders);
+        break;
       }
-      if (normalizedSt) {
-        orders[idx].status = normalizedSt;
-      } else if (replyText && orders[idx].status === "تم الإرسال للمورد ✓") {
-        orders[idx].status = "مقبول ✓";
-      }
-
-      safeSetDB("orders", orders);
-    }
-  } catch (e) {}
+    } catch (e) {}
+  }
 
   return orders[idx];
 }
@@ -715,17 +728,9 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
+```[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)
 
-document.addEventListener("DOMContentLoaded", () => {
-  try { cleanupExpiredOrders24h(); } catch (e) {}
-  try { loadSiteSettings(); } catch (e) {}
-  try { renderCategories(); } catch (e) {}
-  try { updateUserUI(); } catch (e) {}
-  try { initSavedTheme(); } catch (e) {}
-  try { checkIncomingNotifications(); } catch (e) {}
-  if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
-  if (typeof checkAuthGate === "function") checkAuthGate();
-});
+أخبرني لتكملة **الجزء 2 من 2** لملف `store.js` وتحديث النسخ في `index.html`[span_7](start_span)[span_7](end_span).
 // --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
@@ -1552,3 +1557,17 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
+```[span_2](start_span)[span_2](end_span)
+
+### سطر تحديث النسخة في `index.html` (`?v=2055`):
+استبدل أسطر استدعاء الملفات في `index.html` بهذه الأسطر المحدثة على `?v=2055`[span_3](start_span)[span_3](end_span):
+
+```html
+  <link rel="stylesheet" href="style.css?v=2055">
+  <script src="data.js?v=2055"></script>
+  <script src="auth.js?v=2055"></script>
+  <script src="store.js?v=2055"></script>
+  <script src="admin.js?v=2055"></script>
+```[span_4](start_span)[span_4](end_span)
+
+هل يظهر معك رد المورد وحالة الطلب المحدثة الآن عند فتح **الطلبات** أو **تفاصيل الطلب** بعد رفع الملفات وتحديث النسخة؟
