@@ -408,32 +408,162 @@ function toggleTheme() {
   initSavedTheme();
 }
 
-function showOrderDetailsModal(orderId) {
+function extractValidSupplierReply(result) {
+  if (!result || typeof result !== "object") return "";
+  const pools = [result, result.data, result.order, result.data?.order].filter(x => x && typeof x === "object");
+  for (const obj of pools) {
+    const candidate = String(
+      obj.reply ??
+      obj.note ??
+      obj.response ??
+      obj.status_message ??
+      obj.details ??
+      obj.message ??
+      obj.msg ??
+      obj.code ??
+      obj.pin ??
+      obj.serial ??
+      ""
+    ).trim();
+    if (!candidate) continue;
+    const lower = candidate.toLowerCase();
+    if (
+      lower.includes("could not be found") ||
+      lower.includes("the route") ||
+      lower.includes("not found") ||
+      lower.includes("route ")
+    ) {
+      continue;
+    }
+    return candidate;
+  }
+  return "";
+}
+
+function normalizeSupplierStatusText(rawStatus, hasReply = false) {
+  const s = String(rawStatus || "").trim();
+  const lower = s.toLowerCase();
+  if (!s) return hasReply ? "مقبول ✓" : "";
+  if (s.includes("مقبول") || s.includes("مكتمل") || ["completed", "complete", "approved", "success", "done", "accepted"].includes(lower)) {
+    return "مقبول ✓";
+  }
+  if (s.includes("مرفوض") || s.includes("ملغي") || ["rejected", "cancelled", "canceled", "failed", "refunded", "error"].includes(lower)) {
+    return "مرفوض ✕";
+  }
+  if (s.includes("قيد") || ["pending", "processing", "in progress", "in_progress"].includes(lower)) {
+    return "قيد التنفيذ";
+  }
+  return s;
+}
+
+async function refreshOrderStatusFromSupplier(orderId) {
+  const orders = cleanupExpiredOrders24h();
+  const idx = orders.findIndex(o => String(o.id) === String(orderId));
+  if (idx < 0) return null;
+
+  const order = orders[idx];
+  const supOrderId = String(order.supplierOrderId || "").trim();
+  const allProducts = safeGetDB("products", []) || [];
+  const product = allProducts.find(p => p.name === order.packageName || p.supplierId === order.supplierId) || null;
+  const supCfg = getActiveSupplierConfig(product);
+
+  if (!supOrderId || !supCfg.token) return order;
+
+  try {
+    let queryUrl = "";
+    if (supCfg.type === "smm_panel") {
+      queryUrl = `${supCfg.checkUrl}?key=${encodeURIComponent(supCfg.token)}&action=status&order=${encodeURIComponent(supOrderId)}`;
+    } else {
+      queryUrl = `${supCfg.checkUrl}/${encodeURIComponent(supOrderId)}?order_id=${encodeURIComponent(supOrderId)}&order_uuid=${encodeURIComponent(supOrderId)}`;
+    }
+
+    const res = await fetch(`${SUPPLIER_WORKER_URL}?url=${encodeURIComponent(queryUrl)}&token=${encodeURIComponent(supCfg.token)}`, {
+      cache: "no-store"
+    });
+    const rawText = await res.text();
+    let parsed = null;
+    try { parsed = JSON.parse(rawText); } catch (e) {}
+
+    if (parsed && typeof parsed === "object") {
+      const replyText = extractValidSupplierReply(parsed);
+      const rawSt =
+        parsed.status ??
+        parsed.order_status ??
+        parsed.state ??
+        parsed.data?.status ??
+        parsed.data?.order_status ??
+        parsed.order?.status ??
+        "";
+      const normalizedSt = normalizeSupplierStatusText(rawSt, Boolean(replyText));
+
+      if (replyText) {
+        orders[idx].supplierReply = replyText;
+      }
+      if (normalizedSt) {
+        orders[idx].status = normalizedSt;
+      } else if (replyText && orders[idx].status === "تم الإرسال للمورد ✓") {
+        orders[idx].status = "مقبول ✓";
+      }
+
+      safeSetDB("orders", orders);
+    }
+  } catch (e) {}
+
+  return orders[idx];
+}
+
+function copyOrderSupplierReplyText(orderId) {
   const order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
-  if (!order) return;
-  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
-  if (!modal || !titleEl || !bodyEl) return;
+  const txt = String(order?.supplierReply || "").trim();
+  if (!txt) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => alert("تم نسخ رد المورد")).catch(() => {});
+  }
+}
+
+function renderOrderDetailsHTML(order) {
   const createdMs = Number(order.timestamp || Date.now());
   const remainingHrs = Math.max(0, Math.ceil((TWENTY_FOUR_HOURS_MS - (Date.now() - createdMs)) / (1000 * 60 * 60)));
+  const safeId = String(order.id).replace(/'/g, "\\'");
 
-  titleEl.innerText = "تفاصيل الطلب";
-  bodyEl.innerHTML = `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
+  return `<div style="background:#050b18;padding:14px;border-radius:14px;margin-bottom:12px;">
     <p><strong>المنتج:</strong> ${order.packageName}</p>
     ${order.tier ? `<p><strong>الفئة / الباقة:</strong> ${order.tier}</p>` : ""}
     <p><strong>الكمية:</strong> ${order.qty || 1}</p>
     ${order.target ? `<p><strong>المستلم:</strong> ${order.target}</p>` : ""}
     <p><strong>المبلغ:</strong> ${formatStoreAmount(order.price)}</p>
-    <p><strong>الحالة:</strong> ${order.status}</p>
-    ${order.supplierReply ? `<p><strong>رد المورد:</strong> ${order.supplierReply}</p>` : ""}
-    <p><strong>رقم المورد:</strong> ${order.supplierOrderId || order.id}</p>
+    <p><strong>الحالة:</strong> <span style="color:#10b981;font-weight:700;">${order.status}</span></p>
+    <div style="margin-top:8px;padding:10px;background:#0c1527;border:1px solid rgba(56,189,248,0.25);border-radius:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+        <strong>رد المورد:</strong>
+        ${order.supplierReply ? `<button type="button" onclick="copyOrderSupplierReplyText('${safeId}')" style="background:#0284c7;color:#fff;border:none;padding:3px 9px;border-radius:6px;font-size:0.72rem;cursor:pointer;">نسخ</button>` : ""}
+      </div>
+      <div style="color:#e2e8f0;font-size:0.86rem;">${order.supplierReply || "بانتظار رد المورد..."}</div>
+    </div>
+    <p style="margin-top:8px;"><strong>رقم المورد:</strong> <span dir="ltr">${order.supplierOrderId || order.id}</span></p>
     <p style="font-size:0.78rem;color:#f59e0b;margin-top:10px;">⏳ يُحذف تلقائياً من السجل بعد: ${remainingHrs} ساعة</p>
   </div><button onclick="openFeatureModal('orders')" class="btn-send-deposit">رجوع</button>`;
+}
+
+async function showOrderDetailsModal(orderId) {
+  let order = cleanupExpiredOrders24h().find(o => String(o.id) === String(orderId));
+  if (!order) return;
+  const modal = document.getElementById("feature-modal"), titleEl = document.getElementById("feature-modal-title"), bodyEl = document.getElementById("feature-modal-body");
+  if (!modal || !titleEl || !bodyEl) return;
+
+  titleEl.innerText = "تفاصيل الطلب";
+  bodyEl.innerHTML = renderOrderDetailsHTML(order);
   modal.classList.remove("hidden");
   modal.style.setProperty("display", "flex", "important");
   modal.style.setProperty("visibility", "visible", "important");
   modal.style.setProperty("opacity", "1", "important");
   modal.style.setProperty("pointer-events", "auto", "important");
   modal.style.setProperty("z-index", "999999", "important");
+
+  const updatedOrder = await refreshOrderStatusFromSupplier(orderId);
+  if (updatedOrder && bodyEl) {
+    bodyEl.innerHTML = renderOrderDetailsHTML(updatedOrder);
+  }
 }
 
 async function openFeatureModal(type) {
@@ -450,20 +580,38 @@ async function openFeatureModal(type) {
 
   if (type === "orders") {
     titleEl.innerText = "سجل الطلبات اليومية (24 ساعة)";
-    const stats = getUserDailyOrdersStats(currentUser);
-    const orders = stats.userOrders;
-    bodyEl.innerHTML = `
-      <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
-        <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
-        <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
-      </div>
-    ` + (orders.length ? orders.map(o => `
-      <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
-        <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
-        <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
-        <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
-      </div>
-    `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+    const renderOrdersBox = () => {
+      const stats = getUserDailyOrdersStats(currentUser);
+      const orders = stats.userOrders;
+      bodyEl.innerHTML = `
+        <div style="background:#0c1527;border:1px solid rgba(56,189,248,0.3);padding:12px;border-radius:14px;margin-bottom:12px;display:flex;justify-content:space-around;text-align:center;">
+          <div><div style="font-size:0.75rem;color:#94a3b8;">طلباتك اليوم</div><strong style="font-size:1.15rem;color:#38bdf8;">${stats.count} طلب</strong></div>
+          <div><div style="font-size:0.75rem;color:#94a3b8;">إجمالي اليوم</div><strong style="font-size:1.05rem;color:#10b981;">${formatStoreAmount(stats.totalUSD)}</strong></div>
+        </div>
+      ` + (orders.length ? orders.map(o => `
+        <div style="background:#0f172a;padding:12px;border-radius:12px;margin-bottom:8px;">
+          <div style="display:flex;justify-content:space-between;"><strong>${o.packageName} (×${o.qty || 1})</strong><span style="color:#38bdf8;">${formatStoreAmount(o.price)}</span></div>
+          <div style="font-size:0.78rem;color:#94a3b8;margin-top:4px;">${o.target ? `المستلم: ${o.target} | ` : ""}${o.status}</div>
+          ${o.supplierReply ? `<div style="font-size:0.78rem;color:#10b981;margin-top:4px;">الرد: ${o.supplierReply}</div>` : ""}
+          <button onclick="showOrderDetailsModal('${o.id}')" style="margin-top:6px;background:#0284c7;border:none;color:#fff;padding:4px 10px;border-radius:6px;font-size:0.76rem;cursor:pointer;">التفاصيل</button>
+        </div>
+      `).join("") : `<p style="text-align:center;color:#94a3b8;padding:16px;">لا توجد طلبات حالياً.</p>`);
+    };
+
+    renderOrdersBox();
+    modal.classList.remove("hidden");
+    modal.style.setProperty("display", "flex", "important");
+    modal.style.setProperty("visibility", "visible", "important");
+    modal.style.setProperty("opacity", "1", "important");
+    modal.style.setProperty("pointer-events", "auto", "important");
+    modal.style.setProperty("z-index", "999999", "important");
+
+    const latestStats = getUserDailyOrdersStats(currentUser);
+    for (const o of latestStats.userOrders.slice(0, 5)) {
+      await refreshOrderStatusFromSupplier(o.id);
+    }
+    renderOrdersBox();
+    return;
   } else if (type === "notifications") {
     titleEl.innerText = "الإشعارات";
     bodyEl.innerHTML = `<div style="text-align:center;color:#94a3b8;padding:12px;">⏳ جاري تحميل الإشعارات...</div>`;
@@ -578,6 +726,9 @@ function promptChangeUserAvatar() {
   const url = prompt("ضع رابط صورتك الشخصية:");
   if (url && users[0]) { users[0].avatar = url.trim(); safeSetDB("users", users); updateUserUI(); }
 }
+```[span_8](start_span)[span_8](end_span)
+
+اكتب **«تم1»** لأعطيك **الجزء 2 من 2** من ملف `store.js` كاملاً.
 // --- store.js (الجزء 2/2: الإيداع، الأقسام، الطلبات، المزامنة، والبانر المتحرك، ومزامنة التسعير، وشارة الإشعارات، وشاشة الدخول) ---
 
 function openDepositModal() {
@@ -810,30 +961,6 @@ function onPackageSelectChange() {
   if (sypPill) sypPill.innerText = `${(totalUSD * activeRate).toFixed(2)} SYP`;
 }
 
-function extractValidSupplierReply(result) {
-  if (!result || typeof result !== "object") return "";
-  const candidate = String(
-    result.reply ||
-    result.note ||
-    result.message ||
-    result.msg ||
-    result.code ||
-    result.pin ||
-    result.serial ||
-    result.data?.reply ||
-    result.data?.note ||
-    result.data?.message ||
-    result.data?.code ||
-    ""
-  ).trim();
-  if (!candidate) return "";
-  const lower = candidate.toLowerCase();
-  if (lower.includes("could not be found") || lower.includes("the route") || lower.includes("not found")) {
-    return "";
-  }
-  return candidate;
-}
-
 async function handleServiceOrder(e, catId, catName) {
   e.preventDefault();
   const users = safeGetDB("users", []);
@@ -921,6 +1048,7 @@ async function handleServiceOrder(e, catId, catName) {
     timestamp: nowTs,
     userName: users[0].name,
     userEmail: users[0].email || "",
+    supplierId: supId,
     supplierOrderId: supOrderId,
     supplierReply,
     categoryName: catName,
@@ -1062,6 +1190,9 @@ function toggleSidebar(force) {
         }
         writePrefixed("site_settings", nextSettings);
 
+        if (srcSettings.maintenance_mode !== undefined) {
+          writePrefixed("maintenance_mode", Boolean(srcSettings.maintenance_mode));
+        }
         if (srcSettings.global_profit_percent !== undefined) {
           writePrefixed("global_profit_percent", Number(srcSettings.global_profit_percent) || 0);
         }
@@ -1077,6 +1208,7 @@ function toggleSidebar(force) {
 
         if (typeof loadSiteSettings === "function") loadSiteSettings();
         if (typeof updateUserUI === "function") updateUserUI();
+        if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
       }
 
       try {
@@ -1423,3 +1555,6 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
+```[span_1](start_span)[span_1](end_span)
+
+بعد رفع `store.js` وتحديث رقم النسخة (`?v=...`) في `index.html` ومسح الكاش، افتح **الطلبات** أو **التفاصيل** لطلب مرسل للمورد وتأكد من ظهور الحالة والرد[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span). هل ظهر معك رد المورد والحالة المحدثة الآن؟
