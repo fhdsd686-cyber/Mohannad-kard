@@ -1189,9 +1189,6 @@ function toggleSidebar(force) {
         }
         writePrefixed("site_settings", nextSettings);
 
-        if (srcSettings.maintenance_mode !== undefined) {
-          writePrefixed("maintenance_mode", Boolean(srcSettings.maintenance_mode));
-        }
         if (srcSettings.global_profit_percent !== undefined) {
           writePrefixed("global_profit_percent", Number(srcSettings.global_profit_percent) || 0);
         }
@@ -1207,7 +1204,6 @@ function toggleSidebar(force) {
 
         if (typeof loadSiteSettings === "function") loadSiteSettings();
         if (typeof updateUserUI === "function") updateUserUI();
-        if (typeof checkMaintenanceGate === "function") checkMaintenanceGate();
       }
 
       try {
@@ -1554,3 +1550,6 @@ if (typeof window.openFeatureModal === "function" && !window.__mkNotifBadgeWrapp
 
   setTimeout(hideSplashScreen, 3500);
 })();
+```[span_1](start_span)[span_1](end_span)
+
+تأكد عند اللصق أن تنسخ محتوى داخل كتلة الكود فقط، ثم حدّث نسخة `store.js` في `index.html` إلى `?v=2056` وامسح الكاش[span_2](start_span)[span_2](end_span). هل اختفى النص الزائد من الصفحة وظهر رد المورد كما تريد؟
