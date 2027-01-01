@@ -27,7 +27,7 @@
   </script>
 
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-  <link rel="stylesheet" href="style.css?v=2044">
+  <link rel="stylesheet" href="style.css?v=2055">
 </head>
 <body class="dark-drawer">
   <!-- شاشة بداية الدخول (Splash Screen) -->
@@ -242,6 +242,9 @@
       </a>
     </div>
   </div>
+```[span_2](start_span)[span_2](end_span)
+
+اكتب **«تم1»** لأعطيك **الجزء 2 من 2** لملف `index.html` كاملاً.
   <!-- نافذة الإيداع -->
   <div id="deposit-modal" class="modal-overlay hidden">
     <div class="shawy-deposit-card">
@@ -613,10 +616,26 @@
   </script>
 
   <!-- ملفات المشروع المحدثة -->
-  <script src="data.js?v=2040"></script>
-  <script src="auth.js?v=2040"></script>
-  <script src="store.js?v=2047"></script>
-  <script src="admin.js?v=2042"></script>
+  <script src="data.js?v=2055"></script>
+  <script src="auth.js?v=2055"></script>
+  <script src="store.js?v=2055"></script>
+  <script src="admin.js?v=2055"></script>
+
+  <script>
+    (function ensureSplashNeverBlocks() {
+      function hideSplashSafely() {
+        const splash = document.getElementById("mk-splash-screen");
+        if (!splash) return;
+        splash.classList.add("hidden");
+        splash.style.setProperty("display", "none", "important");
+        splash.style.setProperty("visibility", "hidden", "important");
+        splash.style.setProperty("opacity", "0", "important");
+        splash.style.setProperty("pointer-events", "none", "important");
+      }
+      setTimeout(hideSplashSafely, 1500);
+      window.addEventListener("load", () => setTimeout(hideSplashSafely, 1000));
+    })();
+  </script>
 
   <script>
     (function ensureCategoriesRenderedInNewSession() {
